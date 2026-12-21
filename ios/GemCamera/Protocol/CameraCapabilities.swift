@@ -277,7 +277,13 @@ public struct CapabilityManifest: Codable, Sendable, Equatable {
             let stabilization = FormatValidator.supportedStabilizationModes(for: format)
 
             let (minAp, maxAp, defAp) = FormatValidator.simulatedApertureBounds(for: format)
-            let (cinMinZoom, cinMaxZoom) = supportsCinematic ? FormatValidator.cinematicZoomBounds(for: format) : (nil, nil)
+            var cinMinZoom: Double? = nil
+            var cinMaxZoom: Double? = nil
+            if supportsCinematic {
+                let zoomBounds = FormatValidator.cinematicZoomBounds(for: format)
+                cinMinZoom = zoomBounds.min
+                cinMaxZoom = zoomBounds.max
+            }
 
             let key = Key(width: width, height: height, supportsCinematic: supportsCinematic, supportsDepth: supportsDepth)
             if let existing = merged[key] {
