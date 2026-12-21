@@ -27,6 +27,7 @@ public struct MainCameraView: View {
     @State private var showGrid = true
     @State private var oledDimMode = false
     @State private var focusReticleNormalized: CGPoint? = nil
+    @State private var focusReticleIsCinematicTracking = false
 
     public init(coordinator: SyncCoordinator) {
         self.coordinator = coordinator
@@ -44,12 +45,23 @@ public struct MainCameraView: View {
                         session: camera.session,
                         orientationDegrees: camera.orientationDegrees
                     ) { devicePoint in
-                        camera.setFocus(mode: "continuousAuto", pointOfInterest: devicePoint)
-                        camera.setExposure(mode: "continuousAuto", pointOfInterest: devicePoint)
-                        withAnimation(.easeOut(duration: 0.15)) {
-                            focusReticleNormalized = devicePoint
-                        }
                         Task { @MainActor in
+                            let isCinematic = (camera.captureMode == .cinematic)
+                            let focusResult = await camera.setFocus(
+                                mode: "continuousAuto",
+                                pointOfInterest: devicePoint,
+                                cinematicStyle: .trackingStrong
+                            )
+                            camera.setExposure(mode: "continuousAuto", pointOfInterest: devicePoint)
+
+                            if case .rejected = focusResult {
+                                return
+                            }
+
+                            withAnimation(.easeOut(duration: 0.15)) {
+                                focusReticleIsCinematicTracking = isCinematic
+                                focusReticleNormalized = devicePoint
+                            }
                             try? await Task.sleep(for: .milliseconds(1200))
                             withAnimation(.easeOut(duration: 0.25)) {
                                 focusReticleNormalized = nil
@@ -64,8 +76,11 @@ public struct MainCameraView: View {
                     }
 
                     if let pt = focusReticleNormalized {
-                        RoundedRectangle(cornerRadius: 6)
-                            .stroke(GemTheme.accentAmber, lineWidth: 1.8)
+                        RoundedRectangle(cornerRadius: focusReticleIsCinematicTracking ? 10 : 6)
+                            .stroke(
+                                focusReticleIsCinematicTracking ? GemTheme.accentCyan : GemTheme.accentAmber,
+                                lineWidth: focusReticleIsCinematicTracking ? 2.2 : 1.8
+                            )
                             .frame(width: 68, height: 68)
                             .position(x: geo.size.width * pt.y, y: geo.size.height * pt.x)
                             .allowsHitTesting(false)
@@ -203,7 +218,7 @@ public struct MainCameraView: View {
             HStack(spacing: 8) {
                 ForEach(CaptureMode.allCases, id: \.self) { mode in
                     Button {
-                        Task { await camera.setCaptureMode(mode) }
+                        Task { _ = await camera.setCaptureMode(mode) }
                     } label: {
                         Text(mode.title.uppercased())
                             .font(.system(size: 11, weight: .bold, design: .rounded))
@@ -215,6 +230,8 @@ public struct MainCameraView: View {
                             )
                             .foregroundStyle(camera.captureMode == mode ? Color.black : GemTheme.textSecondary)
                     }
+                    .disabled(camera.isRecordingLocal)
+                    .opacity(camera.isRecordingLocal && camera.captureMode != mode ? 0.45 : 1.0)
                 }
                 Spacer()
                 if camera.hasTorch {
@@ -311,7 +328,7 @@ public struct MainCameraView: View {
                 HStack(spacing: 8) {
                     ForEach(camera.availableCameras) { cam in
                         Button {
-                            Task { await camera.selectCamera(id: cam.id) }
+                            Task { _ = await camera.selectCamera(id: cam.id) }
                         } label: {
                             Text(cam.name)
                                 .font(.caption2.weight(.bold))
@@ -323,27 +340,33 @@ public struct MainCameraView: View {
                                 )
                                 .foregroundStyle(camera.activeCameraId == cam.id ? .black : GemTheme.textPrimary)
                         }
+                        .disabled(camera.isRecordingLocal)
+                        .opacity(camera.isRecordingLocal && camera.activeCameraId != cam.id ? 0.45 : 1.0)
                     }
                 }
             }
 
             ProSliderRow(
-                title: "Zoom",
+                title: camera.captureMode == .cinematic
+                    ? String(format: "Zoom (Cinematic %.1fx–%.1fx)", camera.zoomRange.lowerBound, camera.zoomRange.upperBound)
+                    : "Zoom",
                 valueLabel: String(format: "%.2fx", camera.zoomFactor),
-                value: Binding(get: { camera.zoomFactor }, set: { camera.setZoom($0) }),
+                value: Binding(get: { camera.zoomFactor }, set: { _ = camera.setZoom($0) }),
                 range: camera.zoomRange
             )
 
             if camera.isSimulatedApertureSupported, let apRange = camera.simulatedApertureRange {
                 ProSliderRow(
-                    title: "Simulated Aperture (Cinematic)",
+                    title: camera.isRecordingLocal ? "Simulated Aperture (Locked While Recording)" : "Simulated Aperture (Cinematic)",
                     valueLabel: String(format: "f/%.1f", camera.simulatedAperture ?? apRange.lowerBound),
                     value: Binding(
                         get: { Double(camera.simulatedAperture ?? apRange.lowerBound) },
-                        set: { camera.setSimulatedAperture(Float($0)) }
+                        set: { _ = camera.setSimulatedAperture(Float($0)) }
                     ),
                     range: Double(apRange.lowerBound)...Double(apRange.upperBound)
                 )
+                .disabled(camera.isRecordingLocal)
+                .opacity(camera.isRecordingLocal ? 0.5 : 1.0)
             } else {
                 Text("Optical Aperture: f/\(String(format: "%.2f", camera.physicalLensAperture)) (Hardware Fixed — Switch to Cinematic for Simulated Aperture)")
                     .font(.caption2)
@@ -404,19 +427,31 @@ public struct MainCameraView: View {
 
     private var focusAndWBDrawer: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if camera.supportsManualFocus {
+            if camera.captureMode == .cinematic {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(camera.activeFocusSummary)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(GemTheme.accentCyan)
+                    Text("Tap a subject in the preview to engage Cinematic strong subject tracking. Manual focus controls are disabled while Cinematic capture is active.")
+                        .font(.caption2)
+                        .foregroundStyle(GemTheme.textSecondary)
+                }
+            } else if camera.supportsManualFocus {
                 ProSliderRow(
                     title: "Focus Position",
                     valueLabel: String(format: "%.2f", camera.lensPosition),
                     value: Binding(
                         get: { Double(camera.lensPosition) },
-                        set: { camera.setFocus(mode: "locked", lensPosition: Float($0)) }
+                        set: { value in
+                            Task { _ = await camera.setFocus(mode: "locked", lensPosition: Float(value)) }
+                        }
                     ),
                     range: 0.0...1.0,
                     isAuto: camera.focusMode != "locked",
                     onToggleAuto: {
                         let next = camera.focusMode == "locked" ? "continuousAuto" : "locked"
-                        camera.setFocus(mode: next, lensPosition: camera.lensPosition)
+                        let currentPos = camera.lensPosition
+                        Task { _ = await camera.setFocus(mode: next, lensPosition: next == "locked" ? currentPos : nil) }
                     }
                 )
             } else {
@@ -454,18 +489,25 @@ public struct MainCameraView: View {
 
     private var streamDrawer: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if camera.isRecordingLocal {
+                Text("Resolution, frame rate, lens, and mode changes are locked while recording is active.")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(GemTheme.accentAmber)
+            }
+
             HStack {
                 Text("Resolution").font(.caption.weight(.semibold))
                 Spacer()
                 Picker("Resolution", selection: Binding(
                     get: { camera.selectedResolution },
-                    set: { res in Task { await camera.setFormat(resolution: res, fps: camera.selectedFPS) } }
+                    set: { res in Task { _ = await camera.setFormat(resolution: res, fps: camera.selectedFPS) } }
                 )) {
                     ForEach(camera.availableResolutions, id: \.self) { res in
                         Text(res.label).tag(res)
                     }
                 }
                 .pickerStyle(.menu)
+                .disabled(camera.isRecordingLocal)
             }
 
             HStack {
@@ -473,13 +515,14 @@ public struct MainCameraView: View {
                 Spacer()
                 Picker("FPS", selection: Binding(
                     get: { camera.selectedFPS },
-                    set: { fps in Task { await camera.setFrameRate(fps) } }
+                    set: { fps in Task { _ = await camera.setFrameRate(fps) } }
                 )) {
                     ForEach(camera.availableFrameRates, id: \.self) { fps in
                         Text("\(fps) fps").tag(fps)
                     }
                 }
                 .pickerStyle(.menu)
+                .disabled(camera.isRecordingLocal)
             }
 
             HStack {

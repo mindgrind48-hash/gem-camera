@@ -30,7 +30,7 @@ final class WireProtocolTests: XCTestCase {
     }
 
     func testRejectsBadMagicAndOversizedPayload() {
-        var badMagic = Data(repeating: 0x00, count: 16)
+        let badMagic = Data(repeating: 0x00, count: 16)
         XCTAssertThrowsError(try GemPacketHeader.decode(badMagic)) { err in
             XCTAssertEqual(err as? WireError, .badMagic)
         }
@@ -146,5 +146,78 @@ final class WireProtocolTests: XCTestCase {
         )
         let decodedHeader = try VideoFrameHeader.decode(vh.encode())
         XCTAssertTrue(decodedHeader.frameFlags.contains(.discontinuity))
+    }
+
+    func testCapabilityManifestJSONReportsStandardAndCinematicFPSSeparately() throws {
+        // Requirement 8.5: Capability JSON reports Standard/Depth fps and cinematicFps separately.
+        let fmt = CameraFormatCapability(
+            width: 3840,
+            height: 2160,
+            fps: [24, 25, 30, 60, 120],
+            cinematicFps: [24, 25, 30],
+            supportsCinematic: true,
+            supportsDepth: false,
+            minSimulatedAperture: 2.0,
+            maxSimulatedAperture: 16.0,
+            defaultSimulatedAperture: 2.8,
+            cinematicMinZoom: 1.0,
+            cinematicMaxZoom: 3.0,
+            minISO: 50,
+            maxISO: 3200,
+            minExposureDurationSeconds: 1.0 / 8000.0,
+            maxExposureDurationSeconds: 1.0 / 24.0,
+            stabilizationModes: ["off", "standard", "cinematic"]
+        )
+        let camera = CameraCapability(
+            id: "back-wide",
+            name: "Back Wide",
+            deviceType: "AVCaptureDeviceTypeBuiltInWideAngleCamera",
+            position: "back",
+            physicalLensAperture: 1.78,
+            minimumZoom: 1.0,
+            maximumZoom: 15.0,
+            switchOverZoomFactors: [],
+            hasTorch: true,
+            supportsManualFocus: true,
+            supportsCustomExposure: true,
+            supportsLockedWhiteBalance: true,
+            formats: [fmt]
+        )
+        let manifest = CapabilityManifest(protocolVersion: 1, cameras: [camera], audioInputs: [])
+
+        let encoded = try JSONEncoder().encode(manifest)
+        let jsonString = try XCTUnwrap(String(data: encoded, encoding: .utf8))
+        XCTAssertTrue(jsonString.contains("\"fps\":[24,25,30,60,120]"))
+        XCTAssertTrue(jsonString.contains("\"cinematicFps\":[24,25,30]"))
+        XCTAssertTrue(jsonString.contains("\"cinematicMinZoom\":1"))
+        XCTAssertTrue(jsonString.contains("\"cinematicMaxZoom\":3"))
+
+        let decoded = try JSONDecoder().decode(CapabilityManifest.self, from: encoded)
+        XCTAssertEqual(decoded, manifest)
+        XCTAssertEqual(decoded.cameras.first?.formats.first?.fps, [24, 25, 30, 60, 120])
+        XCTAssertEqual(decoded.cameras.first?.formats.first?.cinematicFps, [24, 25, 30])
+        XCTAssertEqual(decoded.cameras.first?.formats.first?.cinematicMinZoom, 1.0)
+        XCTAssertEqual(decoded.cameras.first?.formats.first?.cinematicMaxZoom, 3.0)
+
+        // Backwards compatibility: legacy JSON without cinematicFps / cinematicMinZoom decodes cleanly.
+        let legacyJSON = """
+        {
+          "width": 1920,
+          "height": 1080,
+          "fps": [30, 60],
+          "supportsCinematic": false,
+          "supportsDepth": true,
+          "minISO": 50,
+          "maxISO": 1600,
+          "minExposureDurationSeconds": 0.000125,
+          "maxExposureDurationSeconds": 0.033,
+          "stabilizationModes": ["off", "standard"]
+        }
+        """
+        let legacyDecoded = try JSONDecoder().decode(CameraFormatCapability.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(legacyDecoded.fps, [30, 60])
+        XCTAssertEqual(legacyDecoded.cinematicFps, [])
+        XCTAssertNil(legacyDecoded.cinematicMinZoom)
+        XCTAssertNil(legacyDecoded.cinematicMaxZoom)
     }
 }

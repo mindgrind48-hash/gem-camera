@@ -51,4 +51,38 @@ final class SyncCoordinatorTests: XCTestCase {
         let decoded = try JSONDecoder().decode(CommandRequest.self, from: data)
         XCTAssertEqual(decoded, req)
     }
+
+    @MainActor
+    func testRemoteZoomClampsToActiveZoomRangeAndReportsClampedAck() async {
+        let coordinator = SyncCoordinator()
+        let req = CommandRequest(
+            commandId: "cmd-zoom-over",
+            baseRevision: coordinator.stateRevision,
+            action: .setZoom,
+            parameters: ["zoomFactor": .double(99.0)]
+        )
+
+        let ack = await coordinator.handleCommandRequest(req)
+        XCTAssertEqual(ack.status, .clamped)
+        XCTAssertNotNil(ack.reason)
+        XCTAssertEqual(coordinator.camera.zoomFactor, coordinator.camera.zoomRange.upperBound, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testRejectedSimulatedApertureDoesNotMutatePublishedApertureState() async {
+        let coordinator = SyncCoordinator()
+        XCTAssertNil(coordinator.camera.simulatedAperture)
+
+        let req = CommandRequest(
+            commandId: "cmd-ap-consistency",
+            baseRevision: coordinator.stateRevision,
+            action: .setSimulatedAperture,
+            parameters: ["simulatedAperture": .double(2.0)]
+        )
+
+        let ack = await coordinator.handleCommandRequest(req)
+        XCTAssertEqual(ack.status, .rejected)
+        XCTAssertNil(coordinator.camera.simulatedAperture)
+        XCTAssertNotNil(coordinator.camera.warningBanner)
+    }
 }

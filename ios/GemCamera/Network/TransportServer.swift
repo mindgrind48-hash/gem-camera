@@ -244,7 +244,7 @@ public final class TransportServer: @unchecked Sendable {
     private let metricsLock = OSAllocatedUnfairLock(initialState: MediaQueueMetrics(queuedCount: 0, queuedBytes: 0, droppedFrames: 0, peakQueuedBytes: 0))
     private let callbacks = OSAllocatedUnfairLock(initialState: Callbacks())
 
-    private struct Callbacks {
+    private struct Callbacks: Sendable {
         var onStateChange: (@Sendable (TransportConnectionState) -> Void)?
         var onPacketReceived: (@Sendable (GemPacket) -> Void)?
         var onBackpressureKeyframeNeeded: (@Sendable () -> Void)?

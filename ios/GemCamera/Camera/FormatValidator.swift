@@ -44,6 +44,43 @@ public struct VideoResolution: Hashable, Codable, Sendable, Comparable {
     }
 }
 
+/// Pure, unit-testable zoom-bounds resolver enforcing Apple's Cinematic-specific
+/// zoom limits (`videoMinZoomFactorForCinematicVideo` / `videoMaxZoomFactorForCinematicVideo`)
+/// while restoring ordinary device zoom limits in Standard and Depth modes.
+public enum CinematicZoomBoundsPolicy {
+    public static let defaultStandardMaxZoomCap: Double = 15.0
+
+    public static func resolveZoomRange(
+        mode: CaptureMode,
+        deviceMinZoom: Double,
+        deviceMaxZoom: Double,
+        cinematicMinZoom: Double?,
+        cinematicMaxZoom: Double?,
+        standardMaxZoomCap: Double = defaultStandardMaxZoomCap
+    ) -> ClosedRange<Double> {
+        let safeDeviceMin = (deviceMinZoom.isFinite && deviceMinZoom > 0) ? deviceMinZoom : 1.0
+        let safeDeviceMax = (deviceMaxZoom.isFinite && deviceMaxZoom >= safeDeviceMin) ? deviceMaxZoom : safeDeviceMin
+        let ordinaryMax = min(safeDeviceMax, max(safeDeviceMin, standardMaxZoomCap))
+
+        if mode == .cinematic,
+           let cMin = cinematicMinZoom,
+           let cMax = cinematicMaxZoom,
+           cMin.isFinite, cMax.isFinite,
+           cMin > 0, cMax >= cMin {
+            let lo = max(safeDeviceMin, min(cMin, safeDeviceMax))
+            let hi = min(safeDeviceMax, max(lo, cMax))
+            return lo...hi
+        }
+
+        return safeDeviceMin...max(safeDeviceMin, ordinaryMax)
+    }
+
+    public static func clampZoom(_ value: Double, to range: ClosedRange<Double>) -> Double {
+        guard value.isFinite else { return range.lowerBound }
+        return min(max(value, range.lowerBound), range.upperBound)
+    }
+}
+
 /// Pure metadata representation for unit testing without requiring physical AVCaptureDevice hardware.
 public struct FormatDescriptor: Equatable, Sendable {
     public let index: Int
@@ -111,18 +148,75 @@ public enum FormatValidator {
         return (nil, nil, nil)
     }
 
+    /// Reads Apple's iOS 26.0+ Cinematic-specific zoom bounds for a format (`videoMinZoomFactorForCinematicVideo` /
+    /// `videoMaxZoomFactorForCinematicVideo`), returning `(nil, nil)` when Cinematic capture is unsupported.
+    public static func cinematicZoomBounds(for format: AVCaptureDevice.Format) -> (min: Double?, max: Double?) {
+        guard isCinematicSupported(by: format) else { return (nil, nil) }
+        if #available(iOS 26.0, *) {
+            let minZoom = Double(format.videoMinZoomFactorForCinematicVideo)
+            let maxZoom = Double(format.videoMaxZoomFactorForCinematicVideo)
+            if minZoom.isFinite && maxZoom.isFinite && minZoom > 0 && maxZoom >= minZoom {
+                return (minZoom, maxZoom)
+            }
+        }
+        return (nil, nil)
+    }
+
+    /// Computes the active zoom range for the given device, format, and capture mode.
+    public static func zoomRange(
+        for device: AVCaptureDevice,
+        format: AVCaptureDevice.Format,
+        mode: CaptureMode
+    ) -> ClosedRange<Double> {
+        let cinematicBounds = (mode == .cinematic) ? cinematicZoomBounds(for: format) : (nil, nil)
+        return CinematicZoomBoundsPolicy.resolveZoomRange(
+            mode: mode,
+            deviceMinZoom: Double(device.minAvailableVideoZoomFactor),
+            deviceMaxZoom: Double(device.maxAvailableVideoZoomFactor),
+            cinematicMinZoom: cinematicBounds.min,
+            cinematicMaxZoom: cinematicBounds.max
+        )
+    }
+
+    /// Returns the valid runtime frame-rate ranges for the requested capture mode.
+    /// - In `.cinematic` mode on iOS 26.0+, strictly uses Apple's `videoFrameRateRangeForCinematicVideo`
+    ///   and returns `[]` if that property is `nil` so unsupported Standard-only frame rates are never exposed.
+    /// - In `.standard` and `.depth` modes, returns ordinary `videoSupportedFrameRateRanges`.
+    public static func frameRateRanges(for format: AVCaptureDevice.Format, mode: CaptureMode) -> [AVFrameRateRange] {
+        if mode == .cinematic {
+            guard isCinematicSupported(by: format) else { return [] }
+            if #available(iOS 26.0, *), let cinematicRange = format.videoFrameRateRangeForCinematicVideo {
+                return [cinematicRange]
+            }
+            return []
+        }
+        return format.videoSupportedFrameRateRanges
+    }
+
     public static func supportedStandardFrameRates(for format: AVCaptureDevice.Format) -> [Int] {
+        supportedStandardFrameRates(for: format, mode: .standard)
+    }
+
+    public static func supportedStandardFrameRates(for format: AVCaptureDevice.Format, mode: CaptureMode) -> [Int] {
         var supported = Set<Int>()
-        for range in format.videoSupportedFrameRateRanges {
-            for fps in standardFrameRateCandidates {
-                let target = Double(fps)
-                if target >= (range.minFrameRate - frameRateTolerance) &&
-                   target <= (range.maxFrameRate + frameRateTolerance) {
-                    supported.insert(fps)
-                }
+        for range in frameRateRanges(for: format, mode: mode) {
+            for fps in supportedStandardFrameRates(minFrameRate: range.minFrameRate, maxFrameRate: range.maxFrameRate) {
+                supported.insert(fps)
             }
         }
         return supported.sorted()
+    }
+
+    /// Pure, unit-testable FPS matcher for a numeric `[minFrameRate, maxFrameRate]` range.
+    public static func supportedStandardFrameRates(minFrameRate: Double, maxFrameRate: Double) -> [Int] {
+        guard minFrameRate.isFinite, maxFrameRate.isFinite, maxFrameRate >= minFrameRate, maxFrameRate > 0 else {
+            return []
+        }
+        return standardFrameRateCandidates.filter { fps in
+            let target = Double(fps)
+            return target >= (minFrameRate - frameRateTolerance) &&
+                   target <= (maxFrameRate + frameRateTolerance)
+        }
     }
 
     public static func supportedStabilizationModes(for format: AVCaptureDevice.Format) -> [String] {
@@ -198,6 +292,7 @@ public enum FormatValidator {
             guard CMFormatDescriptionGetMediaType(format.formatDescription) == kCMMediaType_Video else { continue }
             if mode == .cinematic && !isCinematicSupported(by: format) { continue }
             if mode == .depth && format.supportedDepthDataFormats.isEmpty { continue }
+            guard !supportedStandardFrameRates(for: format, mode: mode).isEmpty else { continue }
             let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
             let res = VideoResolution(width: Int(dims.width), height: Int(dims.height))
             if res.width >= 1280 && res.isWidescreen16x9 {
@@ -210,6 +305,7 @@ public enum FormatValidator {
                 guard CMFormatDescriptionGetMediaType(format.formatDescription) == kCMMediaType_Video else { continue }
                 if mode == .cinematic && !isCinematicSupported(by: format) { continue }
                 if mode == .depth && format.supportedDepthDataFormats.isEmpty { continue }
+                guard !supportedStandardFrameRates(for: format, mode: mode).isEmpty else { continue }
                 let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
                 if dims.width >= 640 && dims.height >= 360 {
                     set.insert(VideoResolution(width: Int(dims.width), height: Int(dims.height)))
@@ -233,7 +329,7 @@ public enum FormatValidator {
             if let resolution, (Int(dims.width) != resolution.width || Int(dims.height) != resolution.height) {
                 continue
             }
-            for fps in supportedStandardFrameRates(for: format) {
+            for fps in supportedStandardFrameRates(for: format, mode: mode) {
                 rates.insert(fps)
             }
         }
@@ -258,7 +354,7 @@ public enum FormatValidator {
             let supportsCinematic = isCinematicSupported(by: format)
             let supportsDepth = !format.supportedDepthDataFormats.isEmpty
 
-            for range in format.videoSupportedFrameRateRanges {
+            for range in frameRateRanges(for: format, mode: mode) {
                 let idx = lookup.count
                 lookup.append((format, range))
                 descriptors.append(FormatDescriptor(
@@ -287,23 +383,44 @@ public enum FormatValidator {
 
         let (format, range) = lookup[chosen.index]
         let clampedDuration = clampFrameDuration(targetFPS: fps, within: range)
+        let resolvedFPS = resolvedFPS(for: clampedDuration, fallback: fps)
         return ValidatedFormat(
             format: format,
             resolution: VideoResolution(width: chosen.width, height: chosen.height),
-            fps: fps,
+            fps: resolvedFPS,
             matchedRange: range,
             clampedFrameDuration: clampedDuration
         )
     }
 
     public static func clampFrameDuration(targetFPS: Int, within range: AVFrameRateRange) -> CMTime {
+        clampFrameDuration(
+            targetFPS: targetFPS,
+            minFrameDuration: range.minFrameDuration,
+            maxFrameDuration: range.maxFrameDuration
+        )
+    }
+
+    /// Pure, unit-testable duration clamper ensuring frame duration stays within hardware bounds.
+    public static func clampFrameDuration(
+        targetFPS: Int,
+        minFrameDuration: CMTime,
+        maxFrameDuration: CMTime
+    ) -> CMTime {
         let requested = CMTime(value: 1, timescale: CMTimeScale(max(1, targetFPS)))
-        if CMTimeCompare(requested, range.minFrameDuration) < 0 {
-            return range.minFrameDuration
+        if minFrameDuration.isValid && minFrameDuration.isNumeric && CMTimeCompare(requested, minFrameDuration) < 0 {
+            return minFrameDuration
         }
-        if CMTimeCompare(requested, range.maxFrameDuration) > 0 {
-            return range.maxFrameDuration
+        if maxFrameDuration.isValid && maxFrameDuration.isNumeric && CMTimeCompare(requested, maxFrameDuration) > 0 {
+            return maxFrameDuration
         }
         return requested
+    }
+
+    /// Computes a consistent integer FPS matching a clamped `CMTime` frame duration.
+    public static func resolvedFPS(for frameDuration: CMTime, fallback: Int) -> Int {
+        let sec = CMTimeGetSeconds(frameDuration)
+        guard sec.isFinite, sec > 0 else { return max(1, fallback) }
+        return max(1, Int(round(1.0 / sec)))
     }
 }

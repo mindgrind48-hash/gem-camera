@@ -2,7 +2,7 @@ name: iOS Foundation CI
 
 on:
   push:
-    branches: [main, "ios-foundation-review"]
+    branches: [main, "ios-foundation-review", "fix/**"]
     paths:
       - "ios/**"
       - ".github/workflows/ios-build.yml"
@@ -16,9 +16,8 @@ permissions:
   contents: read
 
 jobs:
-  build-and-test:
-    # macos-26 (without a suffix) selects ARM64. Use the supported Intel
-    # macOS 26 image to avoid the currently reported ARM64 runner capacity issue.
+  build-and-test-ios26:
+    name: Build & Test (Xcode 26.6 / iOS 26.5 SDK)
     runs-on: macos-26-intel
     timeout-minutes: 45
     steps:
@@ -29,7 +28,7 @@ jobs:
         shell: bash
         run: |
           if [[ ! -f ios/GemCamera/project.yml ]]; then
-            echo "::error::Missing ios/GemCamera/project.yml. Upload the iOS source tree before running CI."
+            echo "::error::Missing ios/GemCamera/project.yml."
             exit 1
           fi
           if [[ ! -f ios/GemCamera/Info.plist ]]; then
@@ -37,9 +36,22 @@ jobs:
             exit 1
           fi
 
-      - name: Select Xcode
+      - name: Verify Xcode 26.6 and iOS 26.5 Simulator SDK
+        shell: bash
         run: |
-          xcodebuild -version
+          set -euo pipefail
+          XCODE_VERSION="$(xcodebuild -version)"
+          echo "$XCODE_VERSION"
+          SDKS="$(xcodebuild -showsdks)"
+          echo "$SDKS"
+          if ! echo "$XCODE_VERSION" | grep -q "Xcode 26.6"; then
+            echo "::error::Required Xcode 26.6 was not found on macos-26-intel runner."
+            exit 1
+          fi
+          if ! echo "$SDKS" | grep -q "iphonesimulator26.5"; then
+            echo "::error::Required iphonesimulator26.5 SDK was not found on macos-26-intel runner."
+            exit 1
+          fi
           xcrun simctl list devices available
 
       - name: Install XcodeGen
@@ -49,21 +61,22 @@ jobs:
         working-directory: ios/GemCamera
         run: xcodegen generate
 
-      - name: Build for iOS Simulator
+      - name: Build for iOS 26.5 Simulator
         working-directory: ios/GemCamera
         run: |
           xcodebuild \
             -project GemCamera.xcodeproj \
             -scheme GemCamera \
-            -sdk iphonesimulator \
+            -sdk iphonesimulator26.5 \
             -configuration Debug \
             -destination 'generic/platform=iOS Simulator' \
             CODE_SIGNING_ALLOWED=NO \
             build
 
-      - name: Run XCTest on iPhone Simulator
+      - name: Run XCTest on iPhone Simulator (iOS 26.5 SDK)
         working-directory: ios/GemCamera
         run: |
+          set -euo pipefail
           DEVICE_ID="$(xcrun simctl list devices available | awk -F '[()]' '/iPhone/ {print $2; exit}')"
           if [[ -z "$DEVICE_ID" ]]; then
             echo "::error::No available iPhone simulator was found on this runner."
@@ -72,6 +85,85 @@ jobs:
           xcodebuild \
             -project GemCamera.xcodeproj \
             -scheme GemCamera \
+            -sdk iphonesimulator26.5 \
+            -destination "platform=iOS Simulator,id=$DEVICE_ID" \
+            CODE_SIGNING_ALLOWED=NO \
+            test
+
+  build-and-test-ios27:
+    name: Build & Test (Xcode 27 / iOS 27 SDK)
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Verify iOS project files exist
+        shell: bash
+        run: |
+          if [[ ! -f ios/GemCamera/project.yml ]]; then
+            echo "::error::Missing ios/GemCamera/project.yml."
+            exit 1
+          fi
+          if [[ ! -f ios/GemCamera/Info.plist ]]; then
+            echo "::error::Missing ios/GemCamera/Info.plist."
+            exit 1
+          fi
+
+      - name: Verify Xcode 27 and installed iOS 27 Simulator SDK
+        id: sdk_check
+        shell: bash
+        run: |
+          set -euo pipefail
+          XCODE_VERSION="$(xcodebuild -version)"
+          echo "$XCODE_VERSION"
+          SDKS="$(xcodebuild -showsdks)"
+          echo "$SDKS"
+          if ! echo "$XCODE_VERSION" | grep -q "Xcode 27"; then
+            echo "::error::Required Xcode 27 was not found on xcode-27 runner."
+            exit 1
+          fi
+          SIM_SDK="$(echo "$SDKS" | grep -oE 'iphonesimulator27(\.[0-9]+)*' | head -n 1 || true)"
+          if [[ -z "$SIM_SDK" ]]; then
+            echo "::error::No iOS 27 Simulator SDK (iphonesimulator27*) was found on xcode-27 runner."
+            exit 1
+          fi
+          echo "Detected iOS 27 Simulator SDK: $SIM_SDK"
+          echo "sim_sdk=$SIM_SDK" >> "$GITHUB_OUTPUT"
+          xcrun simctl list devices available
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios/GemCamera
+        run: xcodegen generate
+
+      - name: Build for iOS 27 Simulator
+        working-directory: ios/GemCamera
+        run: |
+          xcodebuild \
+            -project GemCamera.xcodeproj \
+            -scheme GemCamera \
+            -sdk "${{ steps.sdk_check.outputs.sim_sdk }}" \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Run XCTest on iPhone Simulator (iOS 27 SDK)
+        working-directory: ios/GemCamera
+        run: |
+          set -euo pipefail
+          DEVICE_ID="$(xcrun simctl list devices available | awk -F '[()]' '/iPhone/ {print $2; exit}')"
+          if [[ -z "$DEVICE_ID" ]]; then
+            echo "::error::No available iPhone simulator was found on this runner."
+            exit 1
+          fi
+          xcodebuild \
+            -project GemCamera.xcodeproj \
+            -scheme GemCamera \
+            -sdk "${{ steps.sdk_check.outputs.sim_sdk }}" \
             -destination "platform=iOS Simulator,id=$DEVICE_ID" \
             CODE_SIGNING_ALLOWED=NO \
             test

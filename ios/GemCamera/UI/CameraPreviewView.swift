@@ -5,9 +5,9 @@ import UIKit
 public struct CameraPreviewView: UIViewRepresentable {
     public let session: AVCaptureSession
     public let orientationDegrees: Int
-    public let onTapPoint: (CGPoint) -> Void
+    public let onTapPoint: @MainActor (CGPoint) -> Void
 
-    public init(session: AVCaptureSession, orientationDegrees: Int, onTapPoint: @escaping (CGPoint) -> Void) {
+    public init(session: AVCaptureSession, orientationDegrees: Int, onTapPoint: @escaping @MainActor (CGPoint) -> Void) {
         self.session = session
         self.orientationDegrees = orientationDegrees
         self.onTapPoint = onTapPoint
@@ -37,11 +37,12 @@ public struct CameraPreviewView: UIViewRepresentable {
         }
     }
 
+    @MainActor
     public final class Coordinator: NSObject {
         weak var previewView: PreviewUIView?
-        let onTapPoint: (CGPoint) -> Void
+        let onTapPoint: @MainActor (CGPoint) -> Void
 
-        init(onTapPoint: @escaping (CGPoint) -> Void) {
+        init(onTapPoint: @escaping @MainActor (CGPoint) -> Void) {
             self.onTapPoint = onTapPoint
         }
 

@@ -18,27 +18,43 @@ public struct AudioInputCapability: Codable, Hashable, Sendable, Identifiable {
 public struct CameraFormatCapability: Codable, Hashable, Sendable {
     public let width: Int
     public let height: Int
+    /// Ordinary Standard / Depth supported frame rates (`videoSupportedFrameRateRanges`).
     public let fps: [Int]
+    /// Cinematic-specific supported frame rates (`videoFrameRateRangeForCinematicVideo`),
+    /// kept strictly separate so ordinary frame rates are never falsely reported as Cinematic-compatible.
+    public let cinematicFps: [Int]
     public let supportsCinematic: Bool
     public let supportsDepth: Bool
     public let minSimulatedAperture: Float?
     public let maxSimulatedAperture: Float?
     public let defaultSimulatedAperture: Float?
+    public let cinematicMinZoom: Double?
+    public let cinematicMaxZoom: Double?
     public let minISO: Float
     public let maxISO: Float
     public let minExposureDurationSeconds: Double
     public let maxExposureDurationSeconds: Double
     public let stabilizationModes: [String]
 
+    private enum CodingKeys: String, CodingKey {
+        case width, height, fps, cinematicFps, supportsCinematic, supportsDepth
+        case minSimulatedAperture, maxSimulatedAperture, defaultSimulatedAperture
+        case cinematicMinZoom, cinematicMaxZoom
+        case minISO, maxISO, minExposureDurationSeconds, maxExposureDurationSeconds, stabilizationModes
+    }
+
     public init(
         width: Int,
         height: Int,
         fps: [Int],
+        cinematicFps: [Int] = [],
         supportsCinematic: Bool,
         supportsDepth: Bool,
         minSimulatedAperture: Float?,
         maxSimulatedAperture: Float?,
         defaultSimulatedAperture: Float?,
+        cinematicMinZoom: Double? = nil,
+        cinematicMaxZoom: Double? = nil,
         minISO: Float,
         maxISO: Float,
         minExposureDurationSeconds: Double,
@@ -48,16 +64,39 @@ public struct CameraFormatCapability: Codable, Hashable, Sendable {
         self.width = width
         self.height = height
         self.fps = fps
+        self.cinematicFps = cinematicFps
         self.supportsCinematic = supportsCinematic
         self.supportsDepth = supportsDepth
         self.minSimulatedAperture = minSimulatedAperture
         self.maxSimulatedAperture = maxSimulatedAperture
         self.defaultSimulatedAperture = defaultSimulatedAperture
+        self.cinematicMinZoom = cinematicMinZoom
+        self.cinematicMaxZoom = cinematicMaxZoom
         self.minISO = minISO
         self.maxISO = maxISO
         self.minExposureDurationSeconds = minExposureDurationSeconds
         self.maxExposureDurationSeconds = maxExposureDurationSeconds
         self.stabilizationModes = stabilizationModes
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        width = try c.decode(Int.self, forKey: .width)
+        height = try c.decode(Int.self, forKey: .height)
+        fps = try c.decode([Int].self, forKey: .fps)
+        cinematicFps = try c.decodeIfPresent([Int].self, forKey: .cinematicFps) ?? []
+        supportsCinematic = try c.decode(Bool.self, forKey: .supportsCinematic)
+        supportsDepth = try c.decode(Bool.self, forKey: .supportsDepth)
+        minSimulatedAperture = try c.decodeIfPresent(Float.self, forKey: .minSimulatedAperture)
+        maxSimulatedAperture = try c.decodeIfPresent(Float.self, forKey: .maxSimulatedAperture)
+        defaultSimulatedAperture = try c.decodeIfPresent(Float.self, forKey: .defaultSimulatedAperture)
+        cinematicMinZoom = try c.decodeIfPresent(Double.self, forKey: .cinematicMinZoom)
+        cinematicMaxZoom = try c.decodeIfPresent(Double.self, forKey: .cinematicMaxZoom)
+        minISO = try c.decode(Float.self, forKey: .minISO)
+        maxISO = try c.decode(Float.self, forKey: .maxISO)
+        minExposureDurationSeconds = try c.decode(Double.self, forKey: .minExposureDurationSeconds)
+        maxExposureDurationSeconds = try c.decode(Double.self, forKey: .maxExposureDurationSeconds)
+        stabilizationModes = try c.decode([String].self, forKey: .stabilizationModes)
     }
 }
 
@@ -196,7 +235,7 @@ public struct CapabilityManifest: Codable, Sendable, Equatable {
                 position: device.position == .front ? "front" : (device.position == .back ? "back" : "unspecified"),
                 physicalLensAperture: device.lensAperture,
                 minimumZoom: Double(device.minAvailableVideoZoomFactor),
-                maximumZoom: Double(min(device.maxAvailableVideoZoomFactor, 15.0)),
+                maximumZoom: Double(min(device.maxAvailableVideoZoomFactor, CinematicZoomBoundsPolicy.defaultStandardMaxZoomCap)),
                 switchOverZoomFactors: switchOvers,
                 hasTorch: device.hasTorch,
                 supportsManualFocus: device.isLockingFocusWithCustomLensPositionSupported,
@@ -229,28 +268,50 @@ public struct CapabilityManifest: Codable, Sendable, Equatable {
             let height = Int(dims.height)
             guard width >= 640, height >= 360 else { continue }
 
-            let fpsList = FormatValidator.supportedStandardFrameRates(for: format)
-            guard !fpsList.isEmpty else { continue }
+            let standardFpsList = FormatValidator.supportedStandardFrameRates(for: format, mode: .standard)
+            let cinematicFpsList = FormatValidator.supportedStandardFrameRates(for: format, mode: .cinematic)
+            guard !standardFpsList.isEmpty || !cinematicFpsList.isEmpty else { continue }
 
-            let supportsCinematic = FormatValidator.isCinematicSupported(by: format)
+            let supportsCinematic = FormatValidator.isCinematicSupported(by: format) && !cinematicFpsList.isEmpty
             let supportsDepth = !format.supportedDepthDataFormats.isEmpty
             let stabilization = FormatValidator.supportedStabilizationModes(for: format)
 
             let (minAp, maxAp, defAp) = FormatValidator.simulatedApertureBounds(for: format)
+            let (cinMinZoom, cinMaxZoom) = supportsCinematic ? FormatValidator.cinematicZoomBounds(for: format) : (nil, nil)
 
             let key = Key(width: width, height: height, supportsCinematic: supportsCinematic, supportsDepth: supportsDepth)
             if let existing = merged[key] {
-                let unionFps = Array(Set(existing.fps + fpsList)).sorted()
+                let unionStandardFps = Array(Set(existing.fps + standardFpsList)).sorted()
+                let unionCinematicFps = Array(Set(existing.cinematicFps + cinematicFpsList)).sorted()
                 let unionStab = Array(Set(existing.stabilizationModes + stabilization)).sorted()
+                let mergedCinMinZoom: Double? = {
+                    switch (existing.cinematicMinZoom, cinMinZoom) {
+                    case let (a?, b?): return min(a, b)
+                    case let (a?, nil): return a
+                    case let (nil, b?): return b
+                    default: return nil
+                    }
+                }()
+                let mergedCinMaxZoom: Double? = {
+                    switch (existing.cinematicMaxZoom, cinMaxZoom) {
+                    case let (a?, b?): return max(a, b)
+                    case let (a?, nil): return a
+                    case let (nil, b?): return b
+                    default: return nil
+                    }
+                }()
                 merged[key] = CameraFormatCapability(
                     width: width,
                     height: height,
-                    fps: unionFps,
+                    fps: unionStandardFps,
+                    cinematicFps: unionCinematicFps,
                     supportsCinematic: supportsCinematic,
                     supportsDepth: supportsDepth,
                     minSimulatedAperture: existing.minSimulatedAperture ?? minAp,
                     maxSimulatedAperture: existing.maxSimulatedAperture ?? maxAp,
                     defaultSimulatedAperture: existing.defaultSimulatedAperture ?? defAp,
+                    cinematicMinZoom: mergedCinMinZoom,
+                    cinematicMaxZoom: mergedCinMaxZoom,
                     minISO: min(existing.minISO, format.minISO),
                     maxISO: max(existing.maxISO, format.maxISO),
                     minExposureDurationSeconds: min(existing.minExposureDurationSeconds, CMTimeGetSeconds(format.minExposureDuration)),
@@ -261,12 +322,15 @@ public struct CapabilityManifest: Codable, Sendable, Equatable {
                 merged[key] = CameraFormatCapability(
                     width: width,
                     height: height,
-                    fps: fpsList,
+                    fps: standardFpsList,
+                    cinematicFps: cinematicFpsList,
                     supportsCinematic: supportsCinematic,
                     supportsDepth: supportsDepth,
                     minSimulatedAperture: minAp,
                     maxSimulatedAperture: maxAp,
                     defaultSimulatedAperture: defAp,
+                    cinematicMinZoom: cinMinZoom,
+                    cinematicMaxZoom: cinMaxZoom,
                     minISO: format.minISO,
                     maxISO: format.maxISO,
                     minExposureDurationSeconds: CMTimeGetSeconds(format.minExposureDuration),

@@ -9,6 +9,7 @@ public enum CameraEngineError: LocalizedError, Sendable {
     case permissionDenied(String)
     case configuration(String)
     case unsupportedMode(String)
+    case recordingInProgress(String)
 
     public var errorDescription: String? {
         switch self {
@@ -16,8 +17,15 @@ public enum CameraEngineError: LocalizedError, Sendable {
         case .permissionDenied(let msg): return msg
         case .configuration(let msg): return msg
         case .unsupportedMode(let msg): return msg
+        case .recordingInProgress(let msg): return msg
         }
     }
+}
+
+public enum CameraOperationResult: Equatable, Sendable {
+    case applied
+    case clamped(reason: String)
+    case rejected(reason: String)
 }
 
 public struct RawVideoFrame: @unchecked Sendable {
@@ -106,6 +114,75 @@ private final class AVCaptureSessionInputAdapter: CaptureInputSession {
     func remove(_ input: AVCaptureDeviceInput) { session.removeInput(input) }
 }
 
+private final class AVFoundationFocusBackend: FocusOperationBackend {
+    private let videoInput: AVCaptureDeviceInput
+    private var device: AVCaptureDevice { videoInput.device }
+
+    init(videoInput: AVCaptureDeviceInput) {
+        self.videoInput = videoInput
+    }
+
+    var isHardwareCinematicActive: Bool {
+        if #available(iOS 26.0, *) {
+            return videoInput.isCinematicVideoCaptureEnabled
+        }
+        return false
+    }
+
+    var isCinematicFocusAPIAvailable: Bool {
+        if #available(iOS 26.0, *) {
+            return true
+        }
+        return false
+    }
+
+    var supportsManualFocus: Bool {
+        device.isLockingFocusWithCustomLensPositionSupported
+    }
+
+    var supportsContinuousAutoFocus: Bool {
+        device.isFocusModeSupported(.continuousAutoFocus)
+    }
+
+    var supportsFocusPointOfInterest: Bool {
+        device.isFocusPointOfInterestSupported
+    }
+
+    func lockForConfiguration() throws {
+        try device.lockForConfiguration()
+    }
+
+    func unlockForConfiguration() {
+        device.unlockForConfiguration()
+    }
+
+    func setFocusPointOfInterest(_ point: CGPoint) {
+        device.focusPointOfInterest = point
+    }
+
+    func setStandardContinuousAutoFocus() {
+        device.focusMode = .continuousAutoFocus
+    }
+
+    func setStandardLockedFocus(lensPosition: Float) {
+        device.setFocusModeLocked(lensPosition: lensPosition, completionHandler: nil)
+    }
+
+    func setCinematicTrackingFocus(at point: CGPoint, strong: Bool) {
+        if #available(iOS 26.0, *) {
+            let mode: AVCaptureDevice.CinematicVideoFocusMode = strong ? .strong : .weak
+            device.setCinematicVideoTrackingFocus(at: point, focusMode: mode)
+        }
+    }
+
+    func setCinematicFixedFocus(at point: CGPoint, strong: Bool) {
+        if #available(iOS 26.0, *) {
+            let mode: AVCaptureDevice.CinematicVideoFocusMode = strong ? .strong : .weak
+            device.setCinematicVideoFixedFocus(at: point, focusMode: mode)
+        }
+    }
+}
+
 /// Thread-safe, production AVFoundation capture engine.
 /// All AVCaptureSession mutations and start/stop calls execute strictly on `sessionQueue`.
 @MainActor
@@ -144,6 +221,7 @@ public final class CameraEngine: ObservableObject {
     @Published public private(set) var focusMode: String = "continuousAuto"
     @Published public private(set) var lensPosition: Float = 0.5
     @Published public private(set) var supportsManualFocus: Bool = true
+    @Published public private(set) var activeFocusSummary: String = "Continuous AF"
 
     @Published public private(set) var exposureMode: String = "continuousAuto"
     @Published public private(set) var iso: Float = 100
@@ -310,49 +388,86 @@ public final class CameraEngine: ObservableObject {
 
     // MARK: - Camera, Mode, Resolution & FPS Selection
 
-    public func selectCamera(id: String) async {
-        await configureCamera(
+    @discardableResult
+    public func selectCamera(id: String) async -> CameraOperationResult {
+        if case .reject(let reason) = RecordingTransitionPolicy.evaluate(
+            operation: .cameraSwitch,
+            isRecording: isRecordingLocal || localRecorder.isRecording
+        ) {
+            warningBanner = reason
+            onStateChanged?()
+            return .rejected(reason: reason)
+        }
+        return await configureCamera(
             cameraId: id,
             mode: captureMode,
             resolution: selectedResolution,
             fps: selectedFPS,
-            attachAudio: audioPermissionGranted
+            attachAudio: audioPermissionGranted,
+            restrictedOperation: .cameraSwitch
         )
     }
 
-    public func setCaptureMode(_ newMode: CaptureMode) async {
-        guard !activeCameraId.isEmpty else { return }
-        await configureCamera(
+    @discardableResult
+    public func setCaptureMode(_ newMode: CaptureMode) async -> CameraOperationResult {
+        guard !activeCameraId.isEmpty else {
+            return .rejected(reason: "No active camera is configured.")
+        }
+        if case .reject(let reason) = RecordingTransitionPolicy.evaluate(
+            operation: .captureModeChange,
+            isRecording: isRecordingLocal || localRecorder.isRecording
+        ) {
+            warningBanner = reason
+            onStateChanged?()
+            return .rejected(reason: reason)
+        }
+        return await configureCamera(
             cameraId: activeCameraId,
             mode: newMode,
             resolution: selectedResolution,
             fps: selectedFPS,
-            attachAudio: audioPermissionGranted
+            attachAudio: audioPermissionGranted,
+            restrictedOperation: .captureModeChange
         )
     }
 
-    public func setFormat(resolution: VideoResolution, fps: Int) async {
-        guard !activeCameraId.isEmpty else { return }
-        await configureCamera(
+    @discardableResult
+    public func setFormat(resolution: VideoResolution, fps: Int) async -> CameraOperationResult {
+        guard !activeCameraId.isEmpty else {
+            return .rejected(reason: "No active camera is configured.")
+        }
+        if case .reject(let reason) = RecordingTransitionPolicy.evaluate(
+            operation: .formatChange,
+            isRecording: isRecordingLocal || localRecorder.isRecording
+        ) {
+            warningBanner = reason
+            onStateChanged?()
+            return .rejected(reason: reason)
+        }
+        return await configureCamera(
             cameraId: activeCameraId,
             mode: captureMode,
             resolution: resolution,
             fps: fps,
-            attachAudio: audioPermissionGranted
+            attachAudio: audioPermissionGranted,
+            restrictedOperation: .formatChange
         )
     }
 
-    public func setFrameRate(_ fps: Int) async {
+    @discardableResult
+    public func setFrameRate(_ fps: Int) async -> CameraOperationResult {
         await setFormat(resolution: selectedResolution, fps: fps)
     }
 
+    @discardableResult
     private func configureCamera(
         cameraId: String,
         mode: CaptureMode,
         resolution: VideoResolution?,
         fps: Int,
-        attachAudio: Bool
-    ) async {
+        attachAudio: Bool,
+        restrictedOperation: RestrictedRecordingOperation = .formatChange
+    ) async -> CameraOperationResult {
         let box = stateBox
         let bridge = sampleBridge
         let vQueue = videoOutputQueue
@@ -395,6 +510,13 @@ public final class CameraEngine: ObservableObject {
         let result: Result<AppliedHardwareSnapshot, Error> = await withCheckedContinuation { continuation in
             sessionQueue.async {
                 do {
+                    if case .reject(let reason) = RecordingTransitionPolicy.evaluate(
+                        operation: restrictedOperation,
+                        isRecording: recorder.isRecording
+                    ) {
+                        throw CameraEngineError.recordingInProgress(reason)
+                    }
+
                     guard let device = AVCaptureDevice(uniqueID: cameraId) else {
                         throw CameraEngineError.noCamera
                     }
@@ -515,9 +637,20 @@ public final class CameraEngine: ObservableObject {
                     }
                     bridge.setOrientationDegrees(UInt16(currentOrientation))
 
-                    let minZoom = Double(device.minAvailableVideoZoomFactor)
-                    let maxZoom = Double(min(device.maxAvailableVideoZoomFactor, 15.0))
-                    let currentZoom = min(max(Double(device.videoZoomFactor), minZoom), maxZoom)
+                    let activeZoomRange = FormatValidator.zoomRange(
+                        for: device,
+                        format: device.activeFormat,
+                        mode: transition.appliedMode
+                    )
+                    let currentZoom = CinematicZoomBoundsPolicy.clampZoom(
+                        Double(device.videoZoomFactor),
+                        to: activeZoomRange
+                    )
+                    if abs(Double(device.videoZoomFactor) - currentZoom) > 0.001,
+                       (try? device.lockForConfiguration()) != nil {
+                        defer { device.unlockForConfiguration() }
+                        device.videoZoomFactor = CGFloat(currentZoom)
+                    }
                     let format = device.activeFormat
                     let minDur = max(1.0 / 16000.0, CMTimeGetSeconds(format.minExposureDuration))
                     let maxDur = min(1.0 / Double(max(1, transition.appliedFPS)), CMTimeGetSeconds(format.maxExposureDuration))
@@ -548,7 +681,7 @@ public final class CameraEngine: ObservableObject {
                         fps: transition.appliedFPS,
                         availableResolutions: FormatValidator.availableResolutions(for: device, mode: transition.appliedMode),
                         availableFrameRates: FormatValidator.availableFrameRates(for: device, mode: transition.appliedMode, resolution: transition.appliedResolution),
-                        zoomRange: minZoom...max(minZoom + 0.1, maxZoom),
+                        zoomRange: activeZoomRange,
                         zoomFactor: currentZoom,
                         switchOvers: device.virtualDeviceSwitchOverVideoZoomFactors.map(\.doubleValue),
                         isoRange: format.minISO...max(format.minISO + 1, format.maxISO),
@@ -556,7 +689,7 @@ public final class CameraEngine: ObservableObject {
                         durationRange: minDur...max(minDur * 1.1, maxDur),
                         durationSeconds: CMTimeGetSeconds(device.exposureDuration),
                         hasTorch: device.hasTorch,
-                        supportsManualFocus: device.isLockingFocusWithCustomLensPositionSupported,
+                        supportsManualFocus: device.isLockingFocusWithCustomLensPositionSupported && (transition.appliedMode != .cinematic),
                         stabilizationModes: supportedStab,
                         appliedStabilization: appliedStab,
                         simulatedApertureSupported: simSupported,
@@ -595,6 +728,12 @@ public final class CameraEngine: ObservableObject {
             hasTorch = s.hasTorch
             if !s.hasTorch { torchEnabled = false }
             supportsManualFocus = s.supportsManualFocus
+            if s.mode == .cinematic {
+                focusMode = "continuousAuto"
+                activeFocusSummary = "Cinematic AF (Tap preview to track)"
+            } else {
+                activeFocusSummary = (focusMode == "locked") ? String(format: "Manual %.2f", lensPosition) : "Continuous AF"
+            }
             availableStabilizationModes = s.stabilizationModes
             stabilizationMode = s.appliedStabilization
             isSimulatedApertureSupported = s.simulatedApertureSupported
@@ -617,53 +756,115 @@ public final class CameraEngine: ObservableObject {
             lastError = nil
             updateLiveStatusText()
             onStateChanged?()
+            if s.mode != mode || (resolution != nil && s.resolution != resolution) || s.fps != fps {
+                return .clamped(reason: s.warning ?? "Adjusted configuration to supported hardware limits.")
+            }
+            return .applied
 
         case .failure(let error):
+            if case CameraEngineError.recordingInProgress(let reason) = error {
+                warningBanner = reason
+                onStateChanged?()
+                return .rejected(reason: reason)
+            }
             fail(error.localizedDescription, code: "CAMERA_CONFIG_FAILED", recoverable: true)
+            return .rejected(reason: error.localizedDescription)
         }
     }
 
     // MARK: - Live Pro Camera Controls (Safe Clamping on Session Queue)
 
-    public func setZoom(_ value: Double) {
-        let clamped = min(max(value, zoomRange.lowerBound), zoomRange.upperBound)
+    @discardableResult
+    public func setZoom(_ value: Double) -> CameraOperationResult {
+        let clamped = CinematicZoomBoundsPolicy.clampZoom(value, to: zoomRange)
+        let wasClamped = abs(clamped - value) > 0.001
+        let activeMode = captureMode
         zoomFactor = clamped
         let box = stateBox
         sessionQueue.async {
-            guard let device = box.videoInput?.device else { return }
+            guard let input = box.videoInput else { return }
+            let device = input.device
+            let liveMode: CaptureMode
+            if #available(iOS 26.0, *), input.isCinematicVideoCaptureEnabled {
+                liveMode = .cinematic
+            } else {
+                liveMode = activeMode == .cinematic ? .standard : activeMode
+            }
+            let hardwareRange = FormatValidator.zoomRange(for: device, format: device.activeFormat, mode: liveMode)
+            let safeZoom = CinematicZoomBoundsPolicy.clampZoom(clamped, to: hardwareRange)
             do {
                 try device.lockForConfiguration()
                 defer { device.unlockForConfiguration() }
-                let safe = CGFloat(min(max(clamped, Double(device.minAvailableVideoZoomFactor)), Double(device.maxAvailableVideoZoomFactor)))
-                device.videoZoomFactor = safe
+                device.videoZoomFactor = CGFloat(safeZoom)
             } catch {}
         }
         onStateChanged?()
+        if wasClamped {
+            let rangeDesc = String(format: "%.1fx–%.1fx", zoomRange.lowerBound, zoomRange.upperBound)
+            return .clamped(reason: "Zoom clamped to \(activeMode.title) mode limits (\(rangeDesc)).")
+        }
+        return .applied
     }
 
-    public func setFocus(mode: String, lensPosition: Float? = nil, pointOfInterest: CGPoint? = nil) {
+    @discardableResult
+    public func setFocus(
+        mode: String,
+        lensPosition: Float? = nil,
+        pointOfInterest: CGPoint? = nil,
+        cinematicStyle: CinematicTapFocusStyle = .trackingStrong
+    ) async -> CameraOperationResult {
         let box = stateBox
-        sessionQueue.async {
-            guard let device = box.videoInput?.device else { return }
-            do {
-                try device.lockForConfiguration()
-                defer { device.unlockForConfiguration() }
-                if let poi = pointOfInterest, device.isFocusPointOfInterestSupported {
-                    device.focusPointOfInterest = poi
+        let executionResult: FocusExecutionResult = await withCheckedContinuation { continuation in
+            sessionQueue.async {
+                guard let input = box.videoInput else {
+                    continuation.resume(returning: .rejected(reason: "No active camera input is configured."))
+                    return
                 }
-                if mode == "locked", let pos = lensPosition, device.isLockingFocusWithCustomLensPositionSupported {
-                    let clamped = min(max(pos, 0.0), 1.0)
-                    device.setFocusModeLocked(lensPosition: clamped, completionHandler: nil)
-                } else if device.isFocusModeSupported(.continuousAutoFocus) {
-                    device.focusMode = .continuousAutoFocus
-                }
-            } catch {}
+                let backend = AVFoundationFocusBackend(videoInput: input)
+                let outcome = FocusOperationCoordinator.execute(
+                    on: backend,
+                    requestedMode: mode,
+                    requestedLensPosition: lensPosition,
+                    pointOfInterest: pointOfInterest,
+                    cinematicStyle: cinematicStyle
+                )
+                continuation.resume(returning: outcome)
+            }
         }
-        focusMode = mode
-        if let pos = lensPosition {
-            self.lensPosition = min(max(pos, 0.0), 1.0)
+
+        switch executionResult {
+        case .appliedStandardContinuousAuto:
+            focusMode = "continuousAuto"
+            activeFocusSummary = pointOfInterest != nil ? "AF Point Set" : "Continuous AF"
+            onStateChanged?()
+            return .applied
+
+        case .appliedStandardLocked(let clampedPos):
+            focusMode = "locked"
+            self.lensPosition = clampedPos
+            activeFocusSummary = String(format: "Manual %.2f", clampedPos)
+            onStateChanged?()
+            return .applied
+
+        case .appliedCinematicTracking(_, let strong):
+            focusMode = "continuousAuto"
+            activeFocusSummary = strong ? "Cinematic Tracking (Strong)" : "Cinematic Tracking (Weak)"
+            warningBanner = nil
+            onStateChanged?()
+            return .applied
+
+        case .appliedCinematicFixed(_, let strong):
+            focusMode = "continuousAuto"
+            activeFocusSummary = strong ? "Cinematic Fixed Focus (Strong)" : "Cinematic Fixed Focus (Weak)"
+            warningBanner = nil
+            onStateChanged?()
+            return .applied
+
+        case .rejected(let reason):
+            warningBanner = reason
+            onStateChanged?()
+            return .rejected(reason: reason)
         }
-        onStateChanged?()
     }
 
     public func setExposure(mode: String, iso: Float? = nil, durationSeconds: Double? = nil, bias: Float? = nil, pointOfInterest: CGPoint? = nil) {
@@ -741,22 +942,61 @@ public final class CameraEngine: ObservableObject {
         onStateChanged?()
     }
 
-    public func setSimulatedAperture(_ value: Float) {
-        guard isSimulatedApertureSupported, let range = simulatedApertureRange else {
-            warningBanner = "Simulated Aperture is only adjustable while Cinematic mode is active."
-            return
+    @discardableResult
+    public func setSimulatedAperture(_ value: Float) -> CameraOperationResult {
+        if case .reject(let reason) = RecordingTransitionPolicy.evaluate(
+            operation: .simulatedApertureChange,
+            isRecording: isRecordingLocal || localRecorder.isRecording
+        ) {
+            warningBanner = reason
+            onStateChanged?()
+            return .rejected(reason: reason)
         }
-        let clamped = min(max(value, range.lowerBound), range.upperBound)
+        guard isSimulatedApertureSupported, let range = simulatedApertureRange else {
+            let reason = "Simulated Aperture is only adjustable while Cinematic mode is active."
+            warningBanner = reason
+            onStateChanged?()
+            return .rejected(reason: reason)
+        }
+        let decision = CinematicSimulatedAperturePolicy.evaluate(
+            requested: value,
+            minAperture: range.lowerBound,
+            maxAperture: range.upperBound,
+            isRecording: isRecordingLocal || localRecorder.isRecording
+        )
+        guard case .apply(let clamped) = decision else {
+            let reason = "Simulated Aperture cannot be applied for the current format or recording state."
+            warningBanner = reason
+            onStateChanged?()
+            return .rejected(reason: reason)
+        }
+        let wasClamped = abs(clamped - value) > 0.001
         simulatedAperture = clamped
         let box = stateBox
+        let recorder = localRecorder
         sessionQueue.async {
-            if #available(iOS 26.0, *), let input = box.videoInput, input.isCinematicVideoCaptureEnabled {
-                input.simulatedAperture = clamped
+            guard #available(iOS 26.0, *),
+                  let input = box.videoInput,
+                  input.isCinematicVideoCaptureEnabled else {
+                return
+            }
+            let format = input.device.activeFormat
+            let hwDecision = CinematicSimulatedAperturePolicy.evaluate(
+                requested: clamped,
+                minAperture: format.minSimulatedAperture,
+                maxAperture: format.maxSimulatedAperture,
+                isRecording: recorder.isRecording
+            )
+            if case .apply(let safeAperture) = hwDecision {
+                input.simulatedAperture = safeAperture
             }
         }
         onStateChanged?()
+        if wasClamped {
+            return .clamped(reason: String(format: "Simulated aperture clamped to supported range (f/%.1f–f/%.1f).", range.lowerBound, range.upperBound))
+        }
+        return .applied
     }
-
     public func setStabilization(_ mode: String) {
         guard availableStabilizationModes.contains(mode) else { return }
         stabilizationMode = mode
@@ -829,7 +1069,7 @@ public final class CameraEngine: ObservableObject {
         let orientation = orientationDegrees
         sessionQueue.async {
             if start {
-                recorder.startRecording(orientationDegrees: orientation) { [weak self] result in
+                let started = recorder.startRecording(orientationDegrees: orientation) { [weak self] result in
                     Task { @MainActor [weak self] in
                         guard let self else { return }
                         self.isRecordingLocal = false
@@ -842,9 +1082,11 @@ public final class CameraEngine: ObservableObject {
                         self.onStateChanged?()
                     }
                 }
-                Task { @MainActor [weak self] in
-                    self?.isRecordingLocal = true
-                    self?.onStateChanged?()
+                if started {
+                    Task { @MainActor [weak self] in
+                        self?.isRecordingLocal = true
+                        self?.onStateChanged?()
+                    }
                 }
             } else {
                 recorder.stopRecording()
