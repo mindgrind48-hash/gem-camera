@@ -1,0 +1,57 @@
+name: GemCamera
+options:
+  bundleIdPrefix: com.gemcamera
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    TARGETED_DEVICE_FAMILY: "1,2"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SUPPORTS_MACCATALYST: NO
+targets:
+  GemCamera:
+    type: application
+    platform: iOS
+    sources:
+      - path: .
+        excludes:
+          - Tests/**
+          - project.yml
+          - Info.plist
+    info:
+      path: Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.gemcamera.ios
+        PRODUCT_NAME: GemCamera
+        GENERATE_INFOPLIST_FILE: NO
+        DEVELOPMENT_ASSET_PATHS: ""
+        ENABLE_PREVIEWS: YES
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+  GemCameraTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+    dependencies:
+      - target: GemCamera
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.gemcamera.ios.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/GemCamera.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/GemCamera"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+schemes:
+  GemCamera:
+    build:
+      targets:
+        GemCamera: all
+        GemCameraTests: [test]
+    test:
+      config: Debug
+      targets:
+        - GemCameraTests

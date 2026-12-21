@@ -1,0 +1,121 @@
+{
+  "project": "Gem Camera iOS",
+  "batches_included": [
+    "Batch 2 (Corrected)",
+    "Batch 3 (Hardened - Review Fixes)"
+  ],
+  "protocol_version": 1,
+  "file_count": 22,
+  "files": [
+    {
+      "path": "ios/GemCamera/Camera/AudioCaptureEngine.swift",
+      "bytes": 13216,
+      "sha256": "04a8bff7497eb3a729efcec49ec35527bd53c6d34230188c5a772a67fcbfd441"
+    },
+    {
+      "path": "ios/GemCamera/Camera/CameraEngine.swift",
+      "bytes": 47682,
+      "sha256": "05c6be6dbf4f8edb5f00faf3250bf93f4c3a03cc69662c14e1a258fa8711fafd"
+    },
+    {
+      "path": "ios/GemCamera/Camera/CaptureModeStateMachine.swift",
+      "bytes": 19278,
+      "sha256": "82928297b0f93262e456e48f610f91594e6c2e080aa5c3b014677a8ec338239f"
+    },
+    {
+      "path": "ios/GemCamera/Camera/FormatValidator.swift",
+      "bytes": 12592,
+      "sha256": "654497ad7b11722ec49377a830e1c7b8a4131940c7b5316fea80cc57926ca392"
+    },
+    {
+      "path": "ios/GemCamera/Encoding/LocalMovieRecorder.swift",
+      "bytes": 2509,
+      "sha256": "b0826e20e5dda8cff2697fad7b0458d6e6ed826e201690c12379d00fb2b93740"
+    },
+    {
+      "path": "ios/GemCamera/Encoding/VideoToolboxEncoder.swift",
+      "bytes": 21299,
+      "sha256": "cc8c7652b7c5c9e10374f402f32385e134333b3cff1eff37cbe94a89406b6d80"
+    },
+    {
+      "path": "ios/GemCamera/GemCameraApp.swift",
+      "bytes": 680,
+      "sha256": "57a24437c5232d7a2757bd1c664aa81bea10501709306e1370dbb339cad27c02"
+    },
+    {
+      "path": "ios/GemCamera/Info.plist",
+      "bytes": 2526,
+      "sha256": "efcc6155fd12b2b72788bf59823fd85767c74617284f6ada73645c54aee1e5f2"
+    },
+    {
+      "path": "ios/GemCamera/Network/SyncCoordinator.swift",
+      "bytes": 18909,
+      "sha256": "f283e99dd1612457a4bf219a4eeb84f891a9011874a28d42d156436aac03602a"
+    },
+    {
+      "path": "ios/GemCamera/Network/TransportServer.swift",
+      "bytes": 18515,
+      "sha256": "bc6328e4ccbcd4158a51173368a80083529433b1ae78c545cfb4e7d40fc608ce"
+    },
+    {
+      "path": "ios/GemCamera/Protocol/CameraCapabilities.swift",
+      "bytes": 11664,
+      "sha256": "50e8a1caab5b2ce1b55a306a82e4fa180de9ce4db75225315e5700900007b0fd"
+    },
+    {
+      "path": "ios/GemCamera/Protocol/WireProtocol.swift",
+      "bytes": 21717,
+      "sha256": "7b4e0d61d67e2ed663e0db9c3d2d72ba52853bc44700a2e7671cbb51040983cc"
+    },
+    {
+      "path": "ios/GemCamera/Tests/CameraTransactionTests.swift",
+      "bytes": 7196,
+      "sha256": "c3b72d89d7b1f3c9615ea116080a02dd7fb80294f1f3f0e9b0ca2b0d59902401"
+    },
+    {
+      "path": "ios/GemCamera/Tests/FormatValidatorTests.swift",
+      "bytes": 2777,
+      "sha256": "20b6e6bc0d729a3f768f44fddd335932e34a69073ad79f98b1b89063df666405"
+    },
+    {
+      "path": "ios/GemCamera/Tests/SyncCoordinatorTests.swift",
+      "bytes": 1891,
+      "sha256": "974a866ad54411b68e0b9241a5b331e145278d12b78ea04d3110020b1704263d"
+    },
+    {
+      "path": "ios/GemCamera/Tests/TransportMediaQueueTests.swift",
+      "bytes": 4230,
+      "sha256": "e4997422e15c6989530d08105580e8ca5cc1300b91bfbbe6dc79d12b3cd53e06"
+    },
+    {
+      "path": "ios/GemCamera/Tests/WireProtocolTests.swift",
+      "bytes": 5622,
+      "sha256": "7d121a5fbbbe804f2edbfac6c14346bb1fcfe37899325d9504e7323a5f6a4f99"
+    },
+    {
+      "path": "ios/GemCamera/UI/CameraPreviewView.swift",
+      "bytes": 2500,
+      "sha256": "58b7a45908301d19e343b4fc05e02c4b3e035f54ca8b2b30b850b8081a4b61bc"
+    },
+    {
+      "path": "ios/GemCamera/UI/Components/ControlPills.swift",
+      "bytes": 4576,
+      "sha256": "43b3bad35b39ddc420e1ca108400bc5cdefe60316914a77a748bc55d35ed74f0"
+    },
+    {
+      "path": "ios/GemCamera/UI/MainCameraView.swift",
+      "bytes": 24524,
+      "sha256": "753a9f5ca330ab9224d97e57df4c3f556c613c7c8522f943ca2a9eeb9a073f64"
+    },
+    {
+      "path": "ios/GemCamera/UI/Theme/GemTheme.swift",
+      "bytes": 956,
+      "sha256": "0d9aa5734e0724ec5f42e9a0134dc6f6bc63c6773b6ff050213c1e92870ea119"
+    },
+    {
+      "path": "ios/GemCamera/project.yml",
+      "bytes": 1397,
+      "sha256": "cfda020ae39ef8b3d2152626f6696b1c451b3fac50fff732ff1d8fcb48dc3798"
+    }
+  ]
+}
