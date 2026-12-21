@@ -168,13 +168,21 @@ public enum FormatValidator {
         format: AVCaptureDevice.Format,
         mode: CaptureMode
     ) -> ClosedRange<Double> {
-        let cinematicBounds = (mode == .cinematic) ? cinematicZoomBounds(for: format) : (nil, nil)
+        var cinematicMinZoom: Double? = nil
+        var cinematicMaxZoom: Double? = nil
+
+        if mode == .cinematic {
+            let bounds = cinematicZoomBounds(for: format)
+            cinematicMinZoom = bounds.min
+            cinematicMaxZoom = bounds.max
+        }
+
         return CinematicZoomBoundsPolicy.resolveZoomRange(
             mode: mode,
             deviceMinZoom: Double(device.minAvailableVideoZoomFactor),
             deviceMaxZoom: Double(device.maxAvailableVideoZoomFactor),
-            cinematicMinZoom: cinematicBounds.min,
-            cinematicMaxZoom: cinematicBounds.max
+            cinematicMinZoom: cinematicMinZoom,
+            cinematicMaxZoom: cinematicMaxZoom
         )
     }
 
