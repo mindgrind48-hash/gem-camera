@@ -17,11 +17,21 @@ targets:
     type: application
     platform: iOS
     sources:
-      - path: .
-        excludes:
-          - Tests/**
-          - project.yml
-          - Info.plist
+      - path: GemCameraApp.swift
+      - path: Camera/AudioCaptureEngine.swift
+      - path: Camera/CameraEngine.swift
+      - path: Camera/CaptureModeStateMachine.swift
+      - path: Camera/FormatValidator.swift
+      - path: Encoding/LocalMovieRecorder.swift
+      - path: Encoding/VideoToolboxEncoder.swift
+      - path: Network/SyncCoordinator.swift
+      - path: Network/TransportServer.swift
+      - path: Protocol/CameraCapabilities.swift
+      - path: Protocol/WireProtocol.swift
+      - path: UI/CameraPreviewView.swift
+      - path: UI/Components/ControlPills.swift
+      - path: UI/MainCameraView.swift
+      - path: UI/Theme/GemTheme.swift
     info:
       path: Info.plist
     settings:
@@ -36,7 +46,11 @@ targets:
     type: bundle.unit-test
     platform: iOS
     sources:
-      - path: Tests
+      - path: Tests/CameraTransactionTests.swift
+      - path: Tests/FormatValidatorTests.swift
+      - path: Tests/SyncCoordinatorTests.swift
+      - path: Tests/TransportMediaQueueTests.swift
+      - path: Tests/WireProtocolTests.swift
     dependencies:
       - target: GemCamera
     settings:
