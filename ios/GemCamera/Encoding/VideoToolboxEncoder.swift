@@ -61,7 +61,7 @@ public final class VideoToolboxEncoder: @unchecked Sendable {
         let discontinuity: Bool
     }
 
-    private struct Stats {
+    private struct Stats: Sendable {
         var bytesInWindow: Int = 0
         var lastWindowTime: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()
         var bitrateKbps: Double = 0
@@ -376,13 +376,13 @@ public final class VideoToolboxEncoder: @unchecked Sendable {
         }
 
         let startCode: [UInt8] = [0x00, 0x00, 0x00, 0x01]
-        var annexB = Data()
+        var annexBBuffer = Data()
         var paramSetsBase64: [String] = []
 
         if isKeyframe {
             for ps in paramSets {
-                annexB.append(contentsOf: startCode)
-                annexB.append(ps)
+                annexBBuffer.append(contentsOf: startCode)
+                annexBBuffer.append(ps)
                 paramSetsBase64.append(ps.base64EncodedString())
             }
         }
@@ -392,11 +392,13 @@ public final class VideoToolboxEncoder: @unchecked Sendable {
             statsLock.withLock { $0.droppedFrames &+= 1 }
             return
         }
-        annexB.append(convertedNALs)
+        annexBBuffer.append(convertedNALs)
 
+        let annexBData = annexBBuffer
+        let encodedByteCount = annexBData.count
         let now = CFAbsoluteTimeGetCurrent()
         statsLock.withLock { stats in
-            stats.bytesInWindow += annexB.count
+            stats.bytesInWindow += encodedByteCount
             let dt = now - stats.lastWindowTime
             if dt >= 0.5 {
                 stats.bitrateKbps = (Double(stats.bytesInWindow) * 8.0 / dt) / 1000.0
@@ -426,7 +428,7 @@ public final class VideoToolboxEncoder: @unchecked Sendable {
             parameterSetsIncluded: !paramSetsBase64.isEmpty,
             isDiscontinuity: context.discontinuity,
             orientationDegrees: context.orientationDegrees,
-            annexBData: annexB,
+            annexBData: annexBData,
             parameterSetsBase64: paramSetsBase64
         )
 
