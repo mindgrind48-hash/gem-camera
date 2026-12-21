@@ -110,7 +110,7 @@ private final class AVCaptureSessionInputAdapter: CaptureInputSession {
 /// All AVCaptureSession mutations and start/stop calls execute strictly on `sessionQueue`.
 @MainActor
 public final class CameraEngine: ObservableObject {
-    public let session = AVCaptureSession()
+    public var session: AVCaptureSession { stateBox.session }
     public let audioEngine = AudioCaptureEngine()
     public let localRecorder = LocalMovieRecorder()
 
@@ -271,11 +271,11 @@ public final class CameraEngine: ObservableObject {
     }
 
     public func stopSession() async {
-        let captureSession = session
+        let box = stateBox
         await withCheckedContinuation { continuation in
             sessionQueue.async {
-                if captureSession.isRunning {
-                    captureSession.stopRunning()
+                if box.session.isRunning {
+                    box.session.stopRunning()
                 }
                 continuation.resume()
             }
@@ -285,13 +285,13 @@ public final class CameraEngine: ObservableObject {
     }
 
     private func startSessionRunning() async {
-        let captureSession = session
+        let box = stateBox
         let running: Bool = await withCheckedContinuation { continuation in
             sessionQueue.async {
-                if !captureSession.isRunning {
-                    captureSession.startRunning()
+                if !box.session.isRunning {
+                    box.session.startRunning()
                 }
-                continuation.resume(returning: captureSession.isRunning)
+                continuation.resume(returning: box.session.isRunning)
             }
         }
         isRunning = running
@@ -353,7 +353,6 @@ public final class CameraEngine: ObservableObject {
         fps: Int,
         attachAudio: Bool
     ) async {
-        let captureSession = session
         let box = stateBox
         let bridge = sampleBridge
         let vQueue = videoOutputQueue
@@ -426,17 +425,17 @@ public final class CameraEngine: ObservableObject {
                         switchedCamera = false
                         // If audio is requested and not yet attached, attempt attachment and capture error explicitly.
                         if attachAudio && !audio.isAttached {
-                            captureSession.beginConfiguration()
+                            box.session.beginConfiguration()
                             do {
-                                try audio.attach(to: captureSession)
+                                try audio.attach(to: box.session)
                             } catch {
                                 audioAttachError = "Microphone attachment failed (continuing video-only): \(error.localizedDescription)"
                             }
-                            captureSession.commitConfiguration()
+                            box.session.commitConfiguration()
                         }
                     } else {
                         let newInput = try AVCaptureDeviceInput(device: device)
-                        let adapter = AVCaptureSessionInputAdapter(session: captureSession)
+                        let adapter = AVCaptureSessionInputAdapter(session: box.session)
 
                         // Transactional swap: restores previousInput automatically if canAddInput(newInput) fails.
                         do {
@@ -447,12 +446,12 @@ public final class CameraEngine: ObservableObject {
                             ) {
                                 if attachAudio {
                                     do {
-                                        try audio.attach(to: captureSession)
+                                        try audio.attach(to: box.session)
                                     } catch {
                                         audioAttachError = "Microphone attachment failed (continuing video-only): \(error.localizedDescription)"
                                     }
                                 }
-                                recorder.attach(to: captureSession)
+                                recorder.attach(to: box.session)
                             }
                         } catch let switchErr as CameraSwitchError {
                             throw CameraEngineError.configuration(switchErr.localizedDescription)
@@ -469,7 +468,7 @@ public final class CameraEngine: ObservableObject {
                             requestedMode: mode,
                             requestedResolution: resolution,
                             requestedFPS: fps,
-                            session: captureSession,
+                            session: box.session,
                             videoInput: activeInput,
                             videoDataOutput: box.videoOutput,
                             depthOutput: box.depthOutput,
@@ -477,12 +476,12 @@ public final class CameraEngine: ObservableObject {
                         )
                     } catch {
                         if switchedCamera, let prev = previousInput {
-                            captureSession.beginConfiguration()
-                            if captureSession.inputs.contains(activeInput) {
-                                captureSession.removeInput(activeInput)
+                            box.session.beginConfiguration()
+                            if box.session.inputs.contains(activeInput) {
+                                box.session.removeInput(activeInput)
                             }
-                            if captureSession.canAddInput(prev) {
-                                captureSession.addInput(prev)
+                            if box.session.canAddInput(prev) {
+                                box.session.addInput(prev)
                                 box.videoInput = prev
                                 if let prevDev = previousDevice,
                                    let prevFmt = previousFormat,
@@ -497,7 +496,7 @@ public final class CameraEngine: ObservableObject {
                                     }
                                 }
                             }
-                            captureSession.commitConfiguration()
+                            box.session.commitConfiguration()
                         }
                         throw error
                     }
@@ -930,10 +929,10 @@ public final class CameraEngine: ObservableObject {
             object: session,
             queue: .main
         ) { [weak self] note in
-            let err = note.userInfo?[AVCaptureSessionErrorKey] as? NSError
+            let errorDescription = (note.userInfo?[AVCaptureSessionErrorKey] as? NSError)?.localizedDescription ?? "Unknown"
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                let msg = "Camera recovered from runtime error: \(err?.localizedDescription ?? "Unknown")"
+                let msg = "Camera recovered from runtime error: \(errorDescription)"
                 self.warningBanner = msg
                 self.onErrorReport?(ErrorReportMessage(code: "SESSION_RUNTIME_ERROR", severity: "warning", message: msg, recoverable: true))
                 await self.startSessionRunning()
@@ -992,7 +991,11 @@ public final class CameraEngine: ObservableObject {
 
 // MARK: - Session Queue State Box & Non-Isolated Sample Buffer Bridge
 
+/// Owns the AVCaptureSession and all session-queue-bound AVFoundation objects.
+/// Safety invariant: All mutating session/device operations execute exclusively on `sessionQueue`.
+/// `@MainActor` reads `session` solely for thread-safe AVCaptureVideoPreviewLayer binding and NotificationCenter registration.
 private final class SessionStateBox: @unchecked Sendable {
+    let session = AVCaptureSession()
     let modeMachine = CaptureModeStateMachine()
     let videoOutput = AVCaptureVideoDataOutput()
     let depthOutput = AVCaptureDepthDataOutput()
@@ -1002,7 +1005,7 @@ private final class SessionStateBox: @unchecked Sendable {
 private final class SampleBufferBridge: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureDepthDataOutputDelegate, @unchecked Sendable {
     private let lock = OSAllocatedUnfairLock(initialState: State())
 
-    private struct State {
+    private struct State: Sendable {
         var videoHandler: (@Sendable (RawVideoFrame) -> Void)?
         var depthHandler: (@Sendable (RawDepthFrame) -> Void)?
         var orientationDegrees: UInt16 = 90
