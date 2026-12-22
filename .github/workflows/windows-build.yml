@@ -3,7 +3,9 @@ name: Windows Gem Camera Studio Build
 on:
   push:
     branches:
+      - main
       - build/windows-studio-companion
+      - "fix/**"
     paths:
       - "windows/**"
       - ".github/workflows/windows-build.yml"
@@ -43,15 +45,26 @@ jobs:
       - name: Smoke test Windows GUI startup
         shell: pwsh
         run: |
+          $logDir = Join-Path $env:LOCALAPPDATA "GemCameraStudio"
+          $startupLog = Join-Path $logDir "startup.log"
+          if (Test-Path $startupLog) { Remove-Item $startupLog -Force }
           $exe = Join-Path "${{ github.workspace }}" "publish\GemCameraStudio.exe"
           $process = Start-Process -FilePath $exe -PassThru
           Start-Sleep -Seconds 5
           $process.Refresh()
           if ($process.HasExited) {
+            if (Test-Path $startupLog) { Get-Content $startupLog }
             throw "GemCameraStudio.exe exited during startup with code $($process.ExitCode)."
           }
           Stop-Process -Id $process.Id -Force
-          Write-Host "Windows GUI process stayed alive for the startup smoke test."
+          if (Test-Path $startupLog) {
+            $errText = Get-Content $startupLog -Raw
+            if (-not [string]::IsNullOrWhiteSpace($errText)) {
+              Write-Host $errText
+              throw "GemCameraStudio.exe logged a startup error in startup.log."
+            }
+          }
+          Write-Host "Windows GUI process stayed alive for 5 seconds with no startup.log errors."
 
       - name: Download FFmpeg preview and recording tools
         shell: pwsh
