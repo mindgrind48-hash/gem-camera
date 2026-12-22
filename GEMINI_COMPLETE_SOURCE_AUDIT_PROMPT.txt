@@ -8,7 +8,7 @@ PROJECT
 Repository identity: https://github.com/mindgrind48-hash/gem-camera
 Project: Gem Camera — native iPhone camera app plus native Windows companion.
 Snapshot branch: build/windows-studio-companion
-Snapshot commit: 261167e4f1c32396650bba6b86f5e44bf32a83d9
+Snapshot commit: this exact source ZIP is an exported snapshot of the branch. Treat the supplied ZIP contents as authoritative; do not assume a commit hash from this prompt.
 
 STRICT SCOPE
 ------------
