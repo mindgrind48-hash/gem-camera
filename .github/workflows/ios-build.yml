@@ -27,14 +27,10 @@ jobs:
       - name: Verify iOS project files exist
         shell: bash
         run: |
-          if [[ ! -f ios/GemCamera/project.yml ]]; then
-            echo "::error::Missing ios/GemCamera/project.yml."
-            exit 1
-          fi
-          if [[ ! -f ios/GemCamera/Info.plist ]]; then
-            echo "::error::Missing ios/GemCamera/Info.plist."
-            exit 1
-          fi
+          set -euo pipefail
+          test -f ios/GemCamera/project.yml
+          test -f ios/GemCamera/Info.plist
+          plutil -lint ios/GemCamera/Info.plist
 
       - name: Verify Xcode 26.6 and iOS 26.5 Simulator SDK
         shell: bash
@@ -64,28 +60,29 @@ jobs:
       - name: Build for iOS 26.5 Simulator
         working-directory: ios/GemCamera
         run: |
+          set -euo pipefail
           xcodebuild \
             -project GemCamera.xcodeproj \
             -scheme GemCamera \
             -sdk iphonesimulator26.5 \
             -configuration Debug \
             -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/GemCameraDerivedData" \
             CODE_SIGNING_ALLOWED=NO \
             build
 
       - name: Verify built app privacy usage descriptions
-        working-directory: ios/GemCamera
         shell: bash
         run: |
           set -euo pipefail
-          APP_INFO="build/Build/Products/Debug-iphonesimulator/GemCamera.app/Info.plist"
+          APP_INFO="$RUNNER_TEMP/GemCameraDerivedData/Build/Products/Debug-iphonesimulator/GemCamera.app/Info.plist"
           if [[ ! -f "$APP_INFO" ]]; then
-            APP_INFO="$(find "$HOME/Library/Developer/Xcode/DerivedData" -path '*/Build/Products/Debug-iphonesimulator/GemCamera.app/Info.plist' -print -quit)"
-          fi
-          if [[ -z "$APP_INFO" || ! -f "$APP_INFO" ]]; then
-            echo "::error::Could not locate the built GemCamera.app/Info.plist."
+            echo "::error::Built app Info.plist was not found at the deterministic Xcode output path: $APP_INFO"
+            find "$RUNNER_TEMP/GemCameraDerivedData/Build/Products" -maxdepth 5 -name Info.plist -print || true
             exit 1
           fi
+          echo "Validating app bundle plist: $APP_INFO"
+          plutil -lint "$APP_INFO"
           for key in NSCameraUsageDescription NSMicrophoneUsageDescription; do
             value="$(/usr/libexec/PlistBuddy -c "Print :$key" "$APP_INFO" 2>/dev/null || true)"
             if [[ -z "$value" ]]; then
@@ -110,6 +107,7 @@ jobs:
             -scheme GemCamera \
             -sdk iphonesimulator26.5 \
             -destination "platform=iOS Simulator,id=$DEVICE_ID" \
+            -derivedDataPath "$RUNNER_TEMP/GemCameraDerivedData" \
             CODE_SIGNING_ALLOWED=NO \
             test
 
