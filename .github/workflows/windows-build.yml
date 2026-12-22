@@ -40,6 +40,19 @@ jobs:
             -p:EnableCompressionInSingleFile=true `
             --output "${{ github.workspace }}\publish"
 
+      - name: Smoke test Windows GUI startup
+        shell: pwsh
+        run: |
+          $exe = Join-Path "${{ github.workspace }}" "publish\GemCameraStudio.exe"
+          $process = Start-Process -FilePath $exe -PassThru
+          Start-Sleep -Seconds 5
+          $process.Refresh()
+          if ($process.HasExited) {
+            throw "GemCameraStudio.exe exited during startup with code $($process.ExitCode)."
+          }
+          Stop-Process -Id $process.Id -Force
+          Write-Host "Windows GUI process stayed alive for the startup smoke test."
+
       - name: Download FFmpeg preview and recording tools
         shell: pwsh
         run: |
