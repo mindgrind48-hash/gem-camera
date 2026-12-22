@@ -79,11 +79,7 @@ jobs:
         run: |
           set -euo pipefail
           cp -a "$RUNNER_TEMP/source/repo_files/." "$GITHUB_WORKSPACE/"
-          rm -rf .gemcamera-repair
-          rm -f .github/workflows/apply-gemcamera-repairs.yml
           paths=(
-            ".github/workflows/ios-build.yml"
-            ".github/workflows/windows-build.yml"
             "ios/GemCamera/Camera/AudioCaptureEngine.swift"
             "ios/GemCamera/Camera/CameraEngine.swift"
             "ios/GemCamera/Encoding/LocalMovieRecorder.swift"
@@ -109,7 +105,6 @@ jobs:
             "windows/GemCameraStudio/app.manifest"
           )
           git add -- "${paths[@]}"
-          git add -A -- .gemcamera-repair .github/workflows/apply-gemcamera-repairs.yml
           # Preserve supplied source bytes exactly; do not normalize whitespace.
           git diff --cached --stat
           git config user.name "github-actions[bot]"
@@ -117,15 +112,3 @@ jobs:
           git commit -m "Apply audited Gem Camera iOS and Windows repairs"
           git push origin HEAD:refs/heads/build/windows-studio-companion
 
-      - name: Dispatch Windows and iOS CI workflows
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          headers=(-H "Accept: application/vnd.github+json" -H "Authorization: Bearer $GH_TOKEN" -H "X-GitHub-Api-Version: 2022-11-28")
-          payload='{"ref":"build/windows-studio-companion"}'
-          curl --fail-with-body --silent --show-error -X POST "${headers[@]}" "${GITHUB_API_URL}/repos/mindgrind48-hash/gem-camera/actions/workflows/windows-build.yml/dispatches" -d "$payload"
-          echo "Dispatched Windows workflow."
-          curl --fail-with-body --silent --show-error -X POST "${headers[@]}" "${GITHUB_API_URL}/repos/mindgrind48-hash/gem-camera/actions/workflows/ios-build.yml/dispatches" -d "$payload"
-          echo "Dispatched iOS workflow."
