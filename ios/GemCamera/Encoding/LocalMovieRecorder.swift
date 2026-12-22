@@ -2,14 +2,70 @@ import AVFoundation
 import Foundation
 import os
 
-/// Manages local on-device QuickTime movie recording via AVCaptureMovieFileOutput,
-/// including Cinematic Video metadata capture when supported by the active format.
+/// Manages local on-device QuickTime movie recording via `AVCaptureMovieFileOutput`.
+/// - On iOS 26.0+, native Cinematic Video is recorded automatically whenever
+///   `AVCaptureDeviceInput.isCinematicVideoCaptureEnabled` is active.
+/// - On iOS 27.0+ (when compiled with Xcode 27 / iOS 27 SDK), also supports inspecting
+///   and configuring `AVCaptureMovieFileOutput` editable Cinematic metadata capture,
+///   disabling `automaticallyAdjustsCinematicVideoMetadataCaptureEnabled` before manual control
+///   and strictly refusing metadata changes while recording is active.
 public final class LocalMovieRecorder: NSObject, AVCaptureFileOutputRecordingDelegate, @unchecked Sendable {
     public let movieOutput = AVCaptureMovieFileOutput()
     private let completionLock = OSAllocatedUnfairLock<(@Sendable (Result<URL, Error>) -> Void)?>(initialState: nil)
 
     public var isRecording: Bool {
         movieOutput.isRecording
+    }
+
+    public var isCinematicMetadataCaptureSupportedOnCurrentRuntime: Bool {
+        #if compiler(>=6.4) && !GEM_DISABLE_IOS27_SDK_APIS
+        if #available(iOS 27.0, *) {
+            return movieOutput.isCinematicVideoMetadataCaptureSupported
+        }
+        #endif
+        return false
+    }
+
+    public var isCinematicMetadataCaptureEnabledOnCurrentRuntime: Bool {
+        #if compiler(>=6.4) && !GEM_DISABLE_IOS27_SDK_APIS
+        if #available(iOS 27.0, *) {
+            return movieOutput.isCinematicVideoMetadataCaptureEnabled
+        }
+        #endif
+        return false
+    }
+
+    /// Manually configures editable Cinematic metadata capture on iOS 27.0+ (compiled with iOS 27 SDK).
+    /// Returns `true` only when metadata capture is actually active on the current runtime.
+    @discardableResult
+    public func configureCinematicMetadataCapture(enabled: Bool) -> Bool {
+        if case .reject = RecordingTransitionPolicy.evaluate(
+            operation: .cinematicMetadataChange,
+            isRecording: movieOutput.isRecording
+        ) {
+            return isCinematicMetadataCaptureEnabledOnCurrentRuntime
+        }
+        #if compiler(>=6.4) && !GEM_DISABLE_IOS27_SDK_APIS
+        if #available(iOS 27.0, *) {
+            if enabled {
+                guard movieOutput.isCinematicVideoMetadataCaptureSupported else {
+                    return false
+                }
+                movieOutput.automaticallyAdjustsCinematicVideoMetadataCaptureEnabled = false
+                movieOutput.isCinematicVideoMetadataCaptureEnabled = true
+                return movieOutput.isCinematicVideoMetadataCaptureEnabled
+            } else {
+                if movieOutput.isCinematicVideoMetadataCaptureEnabled {
+                    movieOutput.automaticallyAdjustsCinematicVideoMetadataCaptureEnabled = false
+                    movieOutput.isCinematicVideoMetadataCaptureEnabled = false
+                }
+                return false
+            }
+        }
+        #else
+        _ = enabled
+        #endif
+        return false
     }
 
     public func attach(to session: AVCaptureSession) {
@@ -20,8 +76,13 @@ public final class LocalMovieRecorder: NSObject, AVCaptureFileOutputRecordingDel
         }
     }
 
-    public func startRecording(orientationDegrees: Int, onFinish: @escaping @Sendable (Result<URL, Error>) -> Void) {
-        guard !movieOutput.isRecording else { return }
+    @discardableResult
+    public func startRecording(orientationDegrees: Int, onFinish: @escaping @Sendable (Result<URL, Error>) -> Void) -> Bool {
+        guard !movieOutput.isRecording else { return false }
+        guard movieOutput.connections.contains(where: { $0.isActive && $0.isEnabled }) else {
+            onFinish(.failure(CameraEngineError.configuration("Movie recording output has no active capture connection.")))
+            return false
+        }
         if let conn = movieOutput.connection(with: .video),
            conn.isVideoRotationAngleSupported(CGFloat(orientationDegrees)) {
             conn.videoRotationAngle = CGFloat(orientationDegrees)
@@ -36,6 +97,7 @@ public final class LocalMovieRecorder: NSObject, AVCaptureFileOutputRecordingDel
 
         completionLock.withLock { $0 = onFinish }
         movieOutput.startRecording(to: url, recordingDelegate: self)
+        return true
     }
 
     public func stopRecording() {

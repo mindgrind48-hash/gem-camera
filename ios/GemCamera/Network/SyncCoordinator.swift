@@ -62,18 +62,16 @@ public final class SyncCoordinator: ObservableObject {
         switch request.action {
         case .selectCamera:
             if let camId = request.parameters["cameraId"]?.stringValue {
-                await camera.selectCamera(id: camId)
+                let opResult = await camera.selectCamera(id: camId)
+                applyOperationResult(opResult, status: &status, reason: &reason)
             } else {
                 status = .rejected; reason = "Missing cameraId parameter."
             }
 
         case .setCaptureMode:
             if let raw = request.parameters["mode"]?.stringValue, let mode = CaptureMode(rawValue: raw) {
-                await camera.setCaptureMode(mode)
-                if camera.captureMode != mode {
-                    status = .clamped
-                    reason = camera.warningBanner ?? "Mode adjusted for hardware constraints."
-                }
+                let opResult = await camera.setCaptureMode(mode)
+                applyOperationResult(opResult, status: &status, reason: &reason)
             } else {
                 status = .rejected; reason = "Invalid capture mode."
             }
@@ -82,11 +80,10 @@ public final class SyncCoordinator: ObservableObject {
             let w = request.parameters["width"]?.intValue ?? camera.selectedResolution.width
             let h = request.parameters["height"]?.intValue ?? camera.selectedResolution.height
             let fps = request.parameters["fps"]?.intValue ?? camera.selectedFPS
-            await camera.setFormat(resolution: VideoResolution(width: w, height: h), fps: fps)
-            encoder.configure(codec: selectedCodec, bitrateKbps: targetBitrateKbps, fps: Double(camera.selectedFPS))
-            if camera.selectedResolution.width != w || camera.selectedResolution.height != h || camera.selectedFPS != fps {
-                status = .clamped
-                reason = camera.warningBanner ?? "Adjusted to nearest supported format."
+            let opResult = await camera.setFormat(resolution: VideoResolution(width: w, height: h), fps: fps)
+            applyOperationResult(opResult, status: &status, reason: &reason)
+            if status != .rejected {
+                encoder.configure(codec: selectedCodec, bitrateKbps: targetBitrateKbps, fps: Double(camera.selectedFPS))
             }
 
         case .setCodecAndBitrate:
@@ -104,9 +101,8 @@ public final class SyncCoordinator: ObservableObject {
 
         case .setZoom:
             if let zoom = request.parameters["zoomFactor"]?.doubleValue {
-                let clamped = min(max(zoom, camera.zoomRange.lowerBound), camera.zoomRange.upperBound)
-                if abs(clamped - zoom) > 0.01 { status = .clamped; reason = "Zoom clamped to active lens range." }
-                camera.setZoom(clamped)
+                let opResult = camera.setZoom(zoom)
+                applyOperationResult(opResult, status: &status, reason: &reason)
             } else {
                 status = .rejected; reason = "Missing zoomFactor."
             }
@@ -114,11 +110,22 @@ public final class SyncCoordinator: ObservableObject {
         case .setFocus:
             let mode = request.parameters["mode"]?.stringValue ?? "continuousAuto"
             let pos = request.parameters["lensPosition"]?.doubleValue.map(Float.init)
-            if mode == "locked" && !camera.supportsManualFocus {
-                status = .rejected; reason = "Manual lens focus is unsupported on this virtual camera."
+            let poi: CGPoint?
+            if let px = request.parameters["pointX"]?.doubleValue,
+               let py = request.parameters["pointY"]?.doubleValue {
+                poi = CGPoint(x: px, y: py)
             } else {
-                camera.setFocus(mode: mode, lensPosition: pos)
+                poi = nil
             }
+            let style = request.parameters["cinematicFocusStyle"]?.stringValue
+                .flatMap(CinematicTapFocusStyle.init(rawValue:)) ?? .trackingStrong
+            let opResult = await camera.setFocus(
+                mode: mode,
+                lensPosition: pos,
+                pointOfInterest: poi,
+                cinematicStyle: style
+            )
+            applyOperationResult(opResult, status: &status, reason: &reason)
 
         case .setExposure:
             let mode = request.parameters["mode"]?.stringValue ?? "continuousAuto"
@@ -135,11 +142,8 @@ public final class SyncCoordinator: ObservableObject {
 
         case .setSimulatedAperture:
             if let ap = request.parameters["simulatedAperture"]?.doubleValue {
-                if !camera.isSimulatedApertureSupported {
-                    status = .rejected; reason = "Simulated aperture requires Cinematic mode."
-                } else {
-                    camera.setSimulatedAperture(Float(ap))
-                }
+                let opResult = camera.setSimulatedAperture(Float(ap))
+                applyOperationResult(opResult, status: &status, reason: &reason)
             } else {
                 status = .rejected; reason = "Missing simulatedAperture."
             }
@@ -186,6 +190,23 @@ public final class SyncCoordinator: ObservableObject {
         let ack = sendAck(commandId: request.commandId, status: status, reason: reason)
         broadcastStateSnapshot(ackCommandId: request.commandId)
         return ack
+    }
+
+    private func applyOperationResult(
+        _ result: CameraOperationResult,
+        status: inout CommandAckStatus,
+        reason: inout String?
+    ) {
+        switch result {
+        case .applied:
+            status = .applied
+        case .clamped(let msg):
+            status = .clamped
+            reason = msg
+        case .rejected(let msg):
+            status = .rejected
+            reason = msg
+        }
     }
 
     // MARK: - Internal Wiring

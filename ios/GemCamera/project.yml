@@ -32,12 +32,11 @@ targets:
       - path: UI/Components/ControlPills.swift
       - path: UI/MainCameraView.swift
       - path: UI/Theme/GemTheme.swift
-    info:
-      path: Info.plist
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.gemcamera.ios
         PRODUCT_NAME: GemCamera
+        INFOPLIST_FILE: Info.plist
         GENERATE_INFOPLIST_FILE: NO
         DEVELOPMENT_ASSET_PATHS: ""
         ENABLE_PREVIEWS: YES
@@ -69,3 +68,5 @@ schemes:
       config: Debug
       targets:
         - GemCameraTests
+      environmentVariables:
+        GEM_CAMERA_DISABLE_AUTOSTART: "1"
