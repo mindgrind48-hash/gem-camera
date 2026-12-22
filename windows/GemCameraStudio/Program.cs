@@ -40,6 +40,7 @@ internal sealed class GemCameraForm : Form
     private readonly NumericUpDown _bitrate = Number(2000, 100000, 20000, 0, 110);
     private readonly NumericUpDown _zoom = Number(1, 100, 1, 1, 95);
     private readonly ComboBox _focusMode = Combo(new[] { "continuousAuto", "locked" }, 135);
+    private readonly NumericUpDown _lensPosition = Number(0, 1, 0.5m, 2, 95);
     private readonly ComboBox _exposureMode = Combo(new[] { "continuousAuto", "custom" }, 135);
     private readonly NumericUpDown _iso = Number(25, 100000, 100, 0, 90);
     private readonly NumericUpDown _shutter = Number(0.00001m, 10, 0.01m, 5, 100);
@@ -174,10 +175,11 @@ internal sealed class GemCameraForm : Form
         AddRow(settings, "", MakeButton("Apply zoom", async () =>
             await SendCommandAsync("setZoom", new Dictionary<string, object?> { ["zoomFactor"] = (double)_zoom.Value })));
         AddRow(settings, "Focus mode", _focusMode);
+        AddRow(settings, "Manual lens position", _lensPosition);
         AddRow(settings, "", MakeButton("Apply focus", async () =>
         {
             var parameters = new Dictionary<string, object?> { ["mode"] = _focusMode.Text };
-            if (_focusMode.Text == "locked") parameters["lensPosition"] = 0.5;
+            if (_focusMode.Text == "locked") parameters["lensPosition"] = (double)_lensPosition.Value;
             await SendCommandAsync("setFocus", parameters);
         }));
 
@@ -495,7 +497,7 @@ internal sealed class GemCameraForm : Form
                         _receivedVideoBytes += annexB.Length;
                         lock (_recorderGate) _recorder?.WriteVideo(annexB);
                         if (_previewOn)
-                            _preview.Write(codec, annexB, (flags & 1) != 0);
+                            _preview.Write(codec, annexB, (flags & 1) != 0, _videoFps);
                         if (_receivedVideoBytes % (5 * 1024 * 1024) < annexB.Length)
                             Ui(() => _previewState.Text = $"{_videoWidth}×{_videoHeight} · {FormatBytes(_receivedVideoBytes)} received");
                     }
@@ -786,7 +788,7 @@ internal sealed class VideoPreviewPlayer : IDisposable
     private Process? _process;
     private string _codec = "";
 
-    public void Write(byte codecByte, byte[] annexB, bool keyframe)
+    public void Write(byte codecByte, byte[] annexB, bool keyframe, int fps)
     {
         string codec = codecByte == 1 ? "h264" : "hevc";
         lock (_gate)
@@ -802,7 +804,7 @@ internal sealed class VideoPreviewPlayer : IDisposable
                     UseShellExecute = false, RedirectStandardInput = true,
                     CreateNoWindow = true, WorkingDirectory = AppContext.BaseDirectory
                 };
-                foreach (string arg in new[] { "-hide_banner", "-loglevel", "error", "-fflags", "nobuffer", "-flags", "low_delay", "-framedrop", "-window_title", "Gem Camera Live", "-f", codec, "-i", "pipe:0" })
+                foreach (string arg in new[] { "-hide_banner", "-loglevel", "error", "-fflags", "nobuffer", "-flags", "low_delay", "-framedrop", "-window_title", "Gem Camera Live", "-f", codec, "-framerate", Math.Clamp(fps, 1, 240).ToString(), "-i", "pipe:0" })
                     start.ArgumentList.Add(arg);
                 _process = Process.Start(start);
                 _codec = codec;
