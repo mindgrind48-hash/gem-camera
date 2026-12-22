@@ -30,13 +30,13 @@ jobs:
         shell: bash
         run: |
           git archive --format=zip --output="${GITHUB_WORKSPACE}/GemCamera-Complete-Source.zip" HEAD
-          test -s "${GITHUB_WORKSPACE}/GemCamera-Claude-Source.zip"
-          unzip -t "${GITHUB_WORKSPACE}/GemCamera-Claude-Source.zip"
+          test -s "${GITHUB_WORKSPACE}/GemCamera-Complete-Source.zip"
+          unzip -t "${GITHUB_WORKSPACE}/GemCamera-Complete-Source.zip"
 
       - name: Upload source package
         uses: actions/upload-artifact@v4
         with:
           name: GemCamera-Complete-Source
-          path: GemCamera-Claude-Source.zip
+          path: GemCamera-Complete-Source.zip
           if-no-files-found: error
           retention-days: 30
