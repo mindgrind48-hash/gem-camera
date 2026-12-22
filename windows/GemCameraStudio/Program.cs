@@ -59,6 +59,8 @@ internal sealed class GemCameraForm : Form
     private GemCameraClient? _client;
     private readonly VideoPreviewPlayer _preview = new();
     private PcCaptureRecorder? _recorder;
+    private readonly object _recorderGate = new();
+    private volatile bool _previewOn = true;
     private ulong _stateRevision;
     private readonly object _revisionGate = new();
     private string _videoCodec = "hevc";
@@ -83,6 +85,7 @@ internal sealed class GemCameraForm : Form
         _remoteRecord.Click += async (_, _) => await TogglePhoneRecordingAsync();
         _pcRecord.Click += async (_, _) => await TogglePcRecordingAsync();
         _openCaptures.Click += (_, _) => OpenCapturesFolder();
+        _previewEnabled.CheckedChanged += (_, _) => _previewOn = _previewEnabled.Checked;
         FormClosing += (_, _) => Disconnect();
         AddLog("Gem Camera Studio ready. Connect your iPhone and PC to the same Wi-Fi network.");
         AddLog("On the iPhone, open Gem Camera and keep the camera app in the foreground.");
@@ -172,7 +175,11 @@ internal sealed class GemCameraForm : Form
             await SendCommandAsync("setZoom", new Dictionary<string, object?> { ["zoomFactor"] = (double)_zoom.Value })));
         AddRow(settings, "Focus mode", _focusMode);
         AddRow(settings, "", MakeButton("Apply focus", async () =>
-            await SendCommandAsync("setFocus", new Dictionary<string, object?> { ["mode"] = _focusMode.Text })));
+        {
+            var parameters = new Dictionary<string, object?> { ["mode"] = _focusMode.Text };
+            if (_focusMode.Text == "locked") parameters["lensPosition"] = 0.5;
+            await SendCommandAsync("setFocus", parameters);
+        }));
 
         AddSection(settings, "EXPOSURE");
         AddRow(settings, "Exposure mode", _exposureMode);
@@ -346,6 +353,12 @@ internal sealed class GemCameraForm : Form
         _client?.Dispose();
         _client = null;
         _preview.Dispose();
+        lock (_recorderGate)
+        {
+            _recorder?.Dispose();
+            _recorder = null;
+        }
+        _pcRecord.Text = "Start PC recording";
         _connect.Text = "Connect";
         _connection.Text = "Disconnected";
         _connection.ForeColor = Color.Silver;
@@ -373,25 +386,31 @@ internal sealed class GemCameraForm : Form
     {
         if (_recorder is null)
         {
-            _recorder = new PcCaptureRecorder();
+            var recorder = new PcCaptureRecorder();
             try
             {
-                string path = _recorder.Start(_videoCodec, _videoFps, _audioSampleRate, _audioChannels);
+                string path = recorder.Start(_videoCodec, _videoFps, _audioSampleRate, _audioChannels);
+                lock (_recorderGate) _recorder = recorder;
                 _pcRecord.Text = "Stop PC recording";
                 _recordState.Text = "PC recording";
                 AddLog("PC capture started: " + path);
             }
             catch (Exception ex)
             {
-                _recorder = null;
+                recorder.Dispose();
                 AddLog("Could not start PC recording: " + ex.Message);
                 return;
             }
         }
         else
         {
-            var recorder = _recorder;
-            _recorder = null;
+            PcCaptureRecorder? recorder;
+            lock (_recorderGate)
+            {
+                recorder = _recorder;
+                _recorder = null;
+            }
+            if (recorder is null) return;
             _pcRecord.Text = "Finalizing capture…";
             _pcRecord.Enabled = false;
             try
@@ -474,8 +493,8 @@ internal sealed class GemCameraForm : Form
                         byte flags = packet.Payload[13];
                         var annexB = packet.Payload.AsSpan(16).ToArray();
                         _receivedVideoBytes += annexB.Length;
-                        _recorder?.WriteVideo(annexB);
-                        if (_previewEnabled.Checked)
+                        lock (_recorderGate) _recorder?.WriteVideo(annexB);
+                        if (_previewOn)
                             _preview.Write(codec, annexB, (flags & 1) != 0);
                         if (_receivedVideoBytes % (5 * 1024 * 1024) < annexB.Length)
                             Ui(() => _previewState.Text = $"{_videoWidth}×{_videoHeight} · {FormatBytes(_receivedVideoBytes)} received");
@@ -501,7 +520,7 @@ internal sealed class GemCameraForm : Form
                         {
                             var audio = packet.Payload.AsSpan(12).ToArray();
                             _receivedAudioBytes += audio.Length;
-                            _recorder?.WriteAudio(audio, _audioSampleRate, channels);
+                            lock (_recorderGate) _recorder?.WriteAudio(audio, _audioSampleRate, channels);
                         }
                     }
                     break;
