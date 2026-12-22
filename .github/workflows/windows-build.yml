@@ -1,0 +1,100 @@
+name: Windows Gem Camera Studio Build
+
+on:
+  push:
+    branches:
+      - build/windows-studio-companion
+    paths:
+      - "windows/**"
+      - ".github/workflows/windows-build.yml"
+  pull_request:
+    paths:
+      - "windows/**"
+      - ".github/workflows/windows-build.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Check out Gem Camera
+        uses: actions/checkout@v4
+
+      - name: Install .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Publish self-contained Windows x64 EXE
+        shell: pwsh
+        run: |
+          dotnet publish windows/GemCameraStudio/GemCameraStudio.csproj `
+            --configuration Release `
+            --runtime win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:EnableCompressionInSingleFile=true `
+            --output "${{ github.workspace }}\publish"
+
+      - name: Download FFmpeg preview and recording tools
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP "ffmpeg-essentials.zip"
+          $extract = Join-Path $env:RUNNER_TEMP "ffmpeg-essentials"
+          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile $archive
+          Expand-Archive -Path $archive -DestinationPath $extract -Force
+          $ffplay = Get-ChildItem -Path $extract -Filter "ffplay.exe" -Recurse | Select-Object -First 1
+          $ffmpeg = Get-ChildItem -Path $extract -Filter "ffmpeg.exe" -Recurse | Select-Object -First 1
+          if ($null -eq $ffplay -or $null -eq $ffmpeg) {
+            throw "The FFmpeg essentials archive did not contain ffplay.exe and ffmpeg.exe."
+          }
+          Copy-Item -Path (Join-Path $ffplay.DirectoryName "*") -Destination "${{ github.workspace }}\publish" -Recurse -Force
+          Write-Host "Bundled ffplay and ffmpeg from $($ffplay.DirectoryName)"
+
+      - name: Add setup instructions
+        shell: pwsh
+        run: |
+          @'
+          Gem Camera Studio for Windows
+          =============================
+
+          1. Extract the full GemCameraStudio-Windows-x64.zip package.
+          2. Keep GemCameraStudio.exe, ffplay.exe, ffmpeg.exe, and the FFmpeg DLLs together.
+          3. Connect the Windows PC and iPhone to the same Wi-Fi network.
+          4. Open Gem Camera on the iPhone and leave it in the foreground.
+          5. Find the iPhone's local Wi-Fi IP address and enter it in Gem Camera Studio.
+          6. Connect. The live video preview opens in a separate FFplay window.
+
+          The app speaks Gem Camera's GEM1 protocol on TCP port 48210.
+          PC recordings are written under Videos\Gem Camera Captures and converted to MP4
+          when FFmpeg is available. The iPhone's own recording can also be controlled
+          from this app.
+
+          This is a Windows companion client, not an IPA-to-EXE conversion. It does not
+          contain or use any Gem Mirroring files or components.
+          '@ | Set-Content -Path "${{ github.workspace }}\publish\README-Windows.txt" -Encoding UTF8
+
+      - name: Upload standalone EXE
+        uses: actions/upload-artifact@v4
+        with:
+          name: GemCameraStudio-Windows-EXE
+          path: publish/GemCameraStudio.exe
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Package full Windows companion
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "${{ github.workspace }}\publish\*" -DestinationPath "${{ github.workspace }}\GemCameraStudio-Windows-x64.zip" -Force
+
+      - name: Upload full Windows package
+        uses: actions/upload-artifact@v4
+        with:
+          name: GemCameraStudio-Windows-Full
+          path: GemCameraStudio-Windows-x64.zip
+          if-no-files-found: error
+          retention-days: 30
