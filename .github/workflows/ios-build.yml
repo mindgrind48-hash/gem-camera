@@ -17,9 +17,9 @@ permissions:
 
 jobs:
   build-and-test-ios26:
-    name: Build & Test (Xcode 26.6 / iOS 26.5 SDK)
+    name: Build, Test & Package (Xcode 26.6 / iOS 26.5 SDK)
     runs-on: macos-26-intel
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -32,7 +32,7 @@ jobs:
           test -f ios/GemCamera/Info.plist
           plutil -lint ios/GemCamera/Info.plist
 
-      - name: Verify Xcode 26.6 and iOS 26.5 Simulator SDK
+      - name: Verify Xcode 26.6 and iOS 26.5 SDK
         shell: bash
         run: |
           set -euo pipefail
@@ -48,6 +48,10 @@ jobs:
             echo "::error::Required iphonesimulator26.5 SDK was not found on macos-26-intel runner."
             exit 1
           fi
+          if ! echo "$SDKS" | grep -q "iphoneos26.5"; then
+            echo "::error::Required iphoneos26.5 device SDK was not found on macos-26-intel runner."
+            exit 1
+          fi
           xcrun simctl list devices available
 
       - name: Install XcodeGen
@@ -59,8 +63,6 @@ jobs:
         run: |
           set -euo pipefail
           xcodegen generate
-          # XcodeGen must reference the checked-in plist, not replace it with a
-          # generated default plist containing only the automatic CFBundle keys.
           plutil -lint Info.plist
           for key in NSCameraUsageDescription NSMicrophoneUsageDescription NSLocalNetworkUsageDescription; do
             value="$(/usr/libexec/PlistBuddy -c "Print :$key" Info.plist 2>/dev/null || true)"
@@ -75,15 +77,7 @@ jobs:
         working-directory: ios/GemCamera
         run: |
           set -euo pipefail
-          xcodebuild \
-            -project GemCamera.xcodeproj \
-            -scheme GemCamera \
-            -sdk iphonesimulator26.5 \
-            -configuration Debug \
-            -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath "$RUNNER_TEMP/GemCameraDerivedData" \
-            CODE_SIGNING_ALLOWED=NO \
-            build
+          xcodebuild -project GemCamera.xcodeproj -scheme GemCamera -sdk iphonesimulator26.5 -configuration Debug -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/GemCameraDerivedData" CODE_SIGNING_ALLOWED=NO build
 
       - name: Verify built app privacy usage descriptions
         shell: bash
@@ -91,16 +85,15 @@ jobs:
           set -euo pipefail
           APP_INFO="$RUNNER_TEMP/GemCameraDerivedData/Build/Products/Debug-iphonesimulator/GemCamera.app/Info.plist"
           if [[ ! -f "$APP_INFO" ]]; then
-            echo "::error::Built app Info.plist was not found at the deterministic Xcode output path: $APP_INFO"
+            echo "::error::Built app Info.plist was not found at: $APP_INFO"
             find "$RUNNER_TEMP/GemCameraDerivedData/Build/Products" -maxdepth 5 -name Info.plist -print || true
             exit 1
           fi
-          echo "Validating app bundle plist: $APP_INFO"
           plutil -lint "$APP_INFO"
           for key in NSCameraUsageDescription NSMicrophoneUsageDescription; do
             value="$(/usr/libexec/PlistBuddy -c "Print :$key" "$APP_INFO" 2>/dev/null || true)"
             if [[ -z "$value" ]]; then
-              echo "::error::Built app Info.plist is missing a non-empty $key."
+              echo "::error::Built simulator app Info.plist is missing $key."
               /usr/libexec/PlistBuddy -c Print "$APP_INFO"
               exit 1
             fi
@@ -116,14 +109,59 @@ jobs:
             echo "::error::No available iPhone simulator was found on this runner."
             exit 1
           fi
-          xcodebuild \
-            -project GemCamera.xcodeproj \
-            -scheme GemCamera \
-            -sdk iphonesimulator26.5 \
-            -destination "platform=iOS Simulator,id=$DEVICE_ID" \
-            -derivedDataPath "$RUNNER_TEMP/GemCameraDerivedData" \
-            CODE_SIGNING_ALLOWED=NO \
-            test
+          xcodebuild -project GemCamera.xcodeproj -scheme GemCamera -sdk iphonesimulator26.5 -destination "platform=iOS Simulator,id=$DEVICE_ID" -derivedDataPath "$RUNNER_TEMP/GemCameraDerivedData" CODE_SIGNING_ALLOWED=NO test
+
+      - name: Archive unsigned iOS device app
+        working-directory: ios/GemCamera
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARCHIVE_PATH="$RUNNER_TEMP/GemCamera-unsigned.xcarchive"
+          xcodebuild archive -project GemCamera.xcodeproj -scheme GemCamera -configuration Release -sdk iphoneos26.5 -destination 'generic/platform=iOS' -archivePath "$ARCHIVE_PATH" -derivedDataPath "$RUNNER_TEMP/GemCameraDeviceDerivedData" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+          APP_PATH="$ARCHIVE_PATH/Products/Applications/GemCamera.app"
+          test -d "$APP_PATH"
+          plutil -lint "$APP_PATH/Info.plist"
+          BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Info.plist")"
+          if [[ "$BUNDLE_ID" != "com.gemcamera.ios" ]]; then
+            echo "::error::Unexpected archived bundle identifier: $BUNDLE_ID"
+            exit 1
+          fi
+          echo "Archived device app: $APP_PATH ($BUNDLE_ID)"
+
+      - name: Package and verify unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP_PATH="$RUNNER_TEMP/GemCamera-unsigned.xcarchive/Products/Applications/GemCamera.app"
+          IPA_ROOT="$RUNNER_TEMP/GemCamera-IPA"
+          rm -rf "$IPA_ROOT"
+          mkdir -p "$IPA_ROOT/Payload"
+          ditto "$APP_PATH" "$IPA_ROOT/Payload/GemCamera.app"
+          ditto -c -k --sequesterRsrc --keepParent "$IPA_ROOT/Payload" "$RUNNER_TEMP/GemCamera-unsigned.ipa"
+          test -s "$RUNNER_TEMP/GemCamera-unsigned.ipa"
+          unzip -Z1 "$RUNNER_TEMP/GemCamera-unsigned.ipa" | grep -F "Payload/GemCamera.app/Info.plist"
+          shasum -a 256 "$RUNNER_TEMP/GemCamera-unsigned.ipa" > "$RUNNER_TEMP/GemCamera-unsigned.ipa.sha256"
+          cat > "$RUNNER_TEMP/UNSIGNED_IPA_README.txt" <<'EOF'
+          Gem Camera unsigned iOS device package
+
+          This IPA was archived from the Gem Camera iOS device target using Xcode 26.6 / iOS 26.5 SDK.
+          It is intentionally unsigned because no Apple signing certificate or provisioning profile was supplied.
+          It is not directly installable until re-signed for your device using an Apple development/distribution identity
+          and a matching provisioning profile. Keep the bundle ID com.gemcamera.ios unless you also update entitlements
+          and the provisioning profile.
+          EOF
+          ls -lh "$RUNNER_TEMP/GemCamera-unsigned.ipa" "$RUNNER_TEMP/GemCamera-unsigned.ipa.sha256"
+
+      - name: Upload unsigned Gem Camera IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GemCamera-unsigned-IPA
+          path: |
+            ${{ runner.temp }}/GemCamera-unsigned.ipa
+            ${{ runner.temp }}/GemCamera-unsigned.ipa.sha256
+            ${{ runner.temp }}/UNSIGNED_IPA_README.txt
+          if-no-files-found: error
+          retention-days: 30
 
 # Xcode 27 is Apple-Silicon-only. This project uses the Intel Xcode 26.6 job
 # as the required CI path; iOS 27 SDK validation must run on an ARM runner separately.
