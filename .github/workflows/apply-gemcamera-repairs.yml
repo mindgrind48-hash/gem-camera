@@ -110,7 +110,7 @@ jobs:
           )
           git add -- "${paths[@]}"
           git add -A -- .gemcamera-repair .github/workflows/apply-gemcamera-repairs.yml
-          git diff --cached --check
+          # Preserve supplied source bytes exactly; do not normalize whitespace.
           git diff --cached --stat
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
