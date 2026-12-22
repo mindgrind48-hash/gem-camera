@@ -1,0 +1,119 @@
+CLAUDE — FIX THE GEM CAMERA SOURCE CODE ONLY
+================================================
+
+You are being given a ZIP containing the complete source snapshot of:
+https://github.com/mindgrind48-hash/gem-camera
+Branch snapshot: build/windows-studio-companion
+
+IMPORTANT: You are NOT being asked to test, build, run, or deploy anything.
+Your ONLY job is to inspect and FIX THE CODE. The user will return your corrected source package to another assistant, which will then push it to GitHub and run builds/tests there.
+
+PROJECT IDENTITY / STRICT SCOPE
+-------------------------------
+- This is Gem Camera, a native iPhone camera app plus its Windows companion.
+- Repository: mindgrind48-hash/gem-camera.
+- Do NOT use or mix in Gem Mirroring. It is a different app and completely out of scope.
+- Do not copy code, project files, assets, binaries, workflows, or design from Gem Mirroring.
+- Do not access or modify the user's GitHub repository/account. You only have this ZIP.
+- Do not commit, push, merge, publish, or deploy anything.
+- Preserve Gem Camera's existing architecture and features unless a real defect requires a specific correction.
+
+WHAT THE USER REPORTED
+----------------------
+The Windows EXE generated from this project does not even open. This is the highest-priority problem. Do not assume the only issue is a missing dependency; carefully inspect all source and configuration paths that can prevent the app from starting.
+
+The iOS app has also been worked on for compatibility with iOS 26 / iOS 27 camera APIs and Cinematic/Depth behaviour. Review the source for obvious implementation mistakes, wrong API usage, state-handling defects, and protocol problems. Do not rewrite working areas unnecessarily.
+
+USER'S PRODUCT REQUIREMENTS
+---------------------------
+iOS:
+- Native iPhone capture and Apple image/video processing. The phone, not Windows, performs capture, Cinematic processing, Depth capture and encoding.
+- Standard, Cinematic and Depth modes where the actual iPhone model, OS, camera and format support them.
+- Genuine Apple Cinematic focus/depth behaviour. Do not replace it with fake Gaussian blur or claim ordinary portrait segmentation is Cinematic Video.
+- Device-supported resolution and FPS controls, with correct Cinematic-specific FPS limits/caps.
+- H.264 and HEVC/H.265 options and bitrate selection where supported.
+- Lens/camera selection, zoom, focus, exposure/ISO/shutter/bias, white balance, simulated aperture, stabilization, torch, orientation, microphone and recording controls.
+- Correct iOS availability guards: APIs introduced in iOS 27 must never be called on iOS 26. Check both SDK availability and runtime OS availability as appropriate. Never invent Apple API names.
+- Correct privacy usage descriptions, permissions, lifecycle and device capability handling.
+
+Windows:
+- A native Windows companion that controls and receives data from Gem Camera iOS over Wi-Fi.
+- It must open reliably on normal Windows 10/11 x64 without requiring a developer SDK/runtime installation if the package is intended to be self-contained.
+- It must connect to the iPhone's Gem Camera TCP listener on port 48210.
+- It must parse the iOS GEM1 protocol and handle fragmented/coalesced TCP reads.
+- It must read hello, camera capability manifest, state snapshots, command ACKs, telemetry, heartbeat and error packets.
+- It must send correctly framed commands with current stateRevision and correct JSON field names.
+- It must receive H.264/HEVC stream data, provide stable preview, and record/mux video+audio correctly. No fake preview or empty MP4.
+- Errors and rejected commands must be visible to the user. UI state must not pretend a command was accepted before confirmation.
+- FFmpeg/FFplay and all necessary native DLLs must be resolved and packaged safely. Missing optional tools should not prevent the main app from opening.
+
+MANDATORY CODE-ONLY REVIEW
+--------------------------
+1. Read the entire source tree and understand the project structure before modifying anything.
+2. Diagnose possible Windows startup blockers from source:
+   - .NET target framework, runtime identifier, WinForms startup / entry point
+   - ApplicationConfiguration and Windows Forms initialization
+   - app manifest, DPI settings and execution level
+   - top-level exceptions before the main window is displayed
+   - current working directory assumptions vs AppContext.BaseDirectory
+   - missing/unpackaged DLLs and FFmpeg dependencies
+   - self-contained single-file publish behaviour
+   - unsafe access to redirected standard streams
+   - startup null references, object lifetime and disposal issues
+   - UI-thread/worker-thread errors and exceptions lost inside async callbacks
+   - firewall/network initialisation failures
+3. Inspect the Windows source deeply. Do not just add a catch-all around Main and call the issue fixed. Correct the underlying defects, provide durable log output in a user-writable location, and make optional features fail gracefully.
+4. Review iOS capture and control code for actual code-level defects, especially Cinematic/Depth mode transitions, focus, format validation, active hardware capability checks, recording transitions, and privacy settings.
+5. Compare Windows protocol handling against iOS source exactly: byte order, 16-byte GEM1 header, payload limits, packet types, video/audio subheaders, enum strings, JSON camelCase fields and stateRevision semantics.
+6. Audit threading, async code, event lifetimes, connection drops, reconnection, recorder stop/dispose and stale callbacks.
+7. Correct bugs with narrow, maintainable changes. Do not remove features to make the code appear simpler.
+
+KNOWN PROTOCOL DETAILS TO CONFIRM AGAINST SOURCE
+------------------------------------------------
+The iOS source currently declares:
+- Magic ASCII GEM1 (UInt32 0x47454D31)
+- Protocol version 1
+- TCP port 48210
+- 16-byte top-level packet header
+- Maximum payload length 16 MiB
+- Bonjour service _gemcamera._tcp
+- Packet types: hello=1, capabilityManifest=2, stateSnapshot=3, commandRequest=4, commandAck=5, videoConfig=10, videoFrame=11, depthFrame=12, audioConfig=20, audioFrame=21, telemetry=30, heartbeatPing=40, heartbeatPong=41, errorReport=50.
+- Video codec bytes: H.264=1, HEVC=2.
+- Video frames have a 16-byte media header followed by Annex-B payload.
+- Audio frames have a 12-byte media header followed by audio bytes.
+- Command action names include selectCamera, setCaptureMode, setFormat, setCodecAndBitrate, setZoom, setFocus, setExposure, setWhiteBalance, setSimulatedAperture, setStabilization, setTorch, setOrientation, setMicrophone, setRecording, requestKeyframe.
+Treat these as a starting point only; verify every item against the actual code in the ZIP.
+
+STRICTLY DO NOT TEST OR BUILD
+-----------------------------
+The user explicitly wants code repair only at this stage.
+- Do NOT run dotnet build/publish/test.
+- Do NOT run xcodebuild, XCTest, simulators, emulators or other builds.
+- Do NOT run GitHub Actions or try to access GitHub.
+- Do NOT spend the response on a test plan.
+- Do NOT claim code is tested, compiled, built, or verified.
+- Static source inspection and code review are allowed. You may reason through likely compiler/runtime issues, but do not execute builds/tests.
+- The user will send your corrected package back to another assistant, which will run GitHub builds and tests.
+
+DELIVERABLES — RETURN ACTUAL FILES
+----------------------------------
+A. Complete corrected source ZIP — mandatory. It must contain the entire repository source tree at the original paths, not just changed files. Include all unchanged files needed for rebuild. Include your fixed code in the right locations. Exclude generated build output, caches, .git, secrets, local machine data and binaries not required by source.
+B. CHANGELOG_AND_FIXES.txt — exact root cause(s) you identified from source, affected file paths, what you changed, why it fixes the problem, and any assumptions.
+C. UPDATED_FILES.txt — list every modified/new file and a short description. Do not replace source files with summaries.
+D. GEM_CAMERA_SOURCE.patch — unified diff against the supplied original source snapshot.
+E. NOT_TESTED.txt — state clearly that no build, runtime test or automated test was executed, as explicitly instructed.
+
+CRITICAL OUTPUT REQUIREMENTS
+----------------------------
+- Provide direct downloadable ZIP/TXT/patch files, not only inline code or suggestions.
+- Do not truncate files.
+- Do not use ellipses, placeholders, pseudo-code, or same as original in place of full source.
+- Preserve folder paths exactly.
+- Include all changed source and configuration files in the complete ZIP.
+- Do not return a partial ZIP that omits unchanged source files.
+- Do not include compiled EXEs/IPAs as a substitute for source.
+- Do not make unsupported claims of successful testing.
+
+FINAL RESPONSE TO USER
+----------------------
+Briefly state what source defects you corrected and provide the complete corrected source ZIP plus the changelog, updated-file list, patch and NOT_TESTED note. Explicitly say you did not build or test anything.
