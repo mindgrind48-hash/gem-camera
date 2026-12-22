@@ -1,0 +1,203 @@
+GEMINI — COMPLETE FROM-SCRATCH SOURCE AUDIT AND CODE REPAIR
+===========================================================
+
+You are receiving a ZIP containing the complete source snapshot of the Gem Camera repository. Treat the ZIP as the only source of truth. Read the project from the beginning, not from prior summaries or assumptions.
+
+PROJECT
+-------
+Repository identity: https://github.com/mindgrind48-hash/gem-camera
+Project: Gem Camera — native iPhone camera app plus native Windows companion.
+Snapshot branch: build/windows-studio-companion
+Snapshot commit: 261167e4f1c32396650bba6b86f5e44bf32a83d9
+
+STRICT SCOPE
+------------
+- Work ONLY on Gem Camera in the supplied source ZIP.
+- Gem Mirroring is a different product. Do not use, copy, search for, or mix in Gem Mirroring code, assets, workflows, protocols, designs or assumptions.
+- Do not access the user's GitHub account or repository. You have the ZIP only.
+- Do not commit, push, merge, publish, upload, or deploy.
+- The user will return your TXT output to ChatGPT. ChatGPT will apply the reviewed changes to GitHub and perform the build/test verification.
+- Do not claim to have tested, built, compiled, launched, or verified code unless the user specifically changes this instruction. Your task is source review and code repair only.
+
+WHAT HAS ALREADY HAPPENED — IMPORTANT CONTEXT, NOT A SUBSTITUTE FOR REVIEW
+----------------------------------------------------------------------------
+- The earlier Windows EXE compiled but did not open for the user.
+- A source-level startup issue was identified in the WinForms SplitContainer initialization: splitter distance and minimum panel sizes were assigned before layout had established the real control size. The code was changed to apply sizing after the form is shown.
+- Startup exception reporting was added to a user-writable LocalAppData log.
+- A GitHub Actions Windows smoke test was added. The latest workflow run passed: self-contained x64 publish, launching the EXE on a Windows runner and checking that its process remained alive for 5 seconds, FFmpeg packaging and artifact upload.
+- This runner smoke test is NOT proof of successful launch on the user's own Windows installation, nor proof of iPhone connectivity, preview, camera control or recording.
+- Do not blindly revert these changes. Independently assess whether the fix is correct and whether additional start-up blockers exist.
+
+USER'S GOAL
+-----------
+Deliver a dependable Gem Camera system:
+1. The iPhone app runs natively and uses the iPhone's real camera hardware and supported Apple camera APIs.
+2. The Windows companion opens reliably on ordinary Windows 10/11 x64.
+3. The PC can discover/connect to the iPhone and control it using the exact same protocol implemented by the iOS source.
+4. Live video/audio transport, preview, remote controls and recording behave correctly.
+5. Unsupported camera features are reported honestly and safely disabled rather than simulated or falsely advertised.
+
+PART 1 — READ AND MAP THE ENTIRE REPOSITORY
+-------------------------------------------
+1. List every source/configuration/workflow/test file and inspect its complete contents.
+2. Trace application startup from entry point through window creation and first UI display on Windows.
+3. Trace iOS app entry, permission flow, camera start/stop lifecycle, camera state machine, format selection, capture, encoding, local recording and network startup.
+4. Trace the complete end-to-end command path: Windows UI -> JSON command -> TCP framing -> iOS decoder/handler -> camera operation -> ACK/state snapshot -> Windows UI.
+5. Trace the complete media path: iOS camera/audio capture -> encoder -> packet headers -> TCP queue -> Windows packet reader -> decoder/preview -> PC recorder/mux.
+6. Read tests as specification clues, but do not assume tests prove runtime correctness.
+
+PART 2 — DECIDE WHETHER THE ARCHITECTURE IS THE PROBLEM
+-------------------------------------------------------
+Do not preserve the current architecture merely because it exists. Do not rewrite it merely because a rewrite sounds cleaner.
+
+Make an evidence-based decision:
+- If the architecture is fundamentally sound, repair the actual defects with narrow, coherent changes.
+- If the architecture is the root cause (for example, unsafe lifetime/thread ownership, protocol ambiguity, missing acknowledgements, coupled UI/network/recording responsibilities, unbounded buffering, invalid media timeline handling, or incompatible platform boundaries), propose and IMPLEMENT a replacement architecture in source.
+- If a partial redesign is justified, keep the scope focused and make the smallest robust structural change.
+- Explain the concrete source evidence that led to the choice. Compare the current design with the replacement and identify what is safer or more reliable.
+- Do not leave two competing implementations, dead code, duplicate protocols or half-migrated components. Complete the migration throughout all affected callers/tests/configuration.
+- Preserve product functionality. Do not remove Cinematic, Depth, audio, recording, camera controls, or Windows functionality merely to get a build through.
+
+PART 3 — WINDOWS STARTUP AND PACKAGING (HIGHEST PRIORITY)
+--------------------------------------------------------
+Inspect and repair every plausible cause of the EXE failing to open:
+- Program entry point, WinForms initialization and WindowsDesktop runtime.
+- SplitContainer / control construction, sizing, DPI and minimum window constraints.
+- app.manifest validity and compatibility/DPI declarations.
+- single-file self-contained publishing and native library extraction.
+- working-directory assumptions; use reliable executable-relative paths where appropriate.
+- FFmpeg/FFplay optional integration and native DLL search / packaging.
+- redirected process streams and deadlocks.
+- top-level and async event-handler exceptions.
+- UI thread ownership, BeginInvoke races, disposed controls and form-closing races.
+- network startup must not block or crash the UI.
+- logs and crash diagnostics must be written to a user-writable location.
+- missing optional preview/recording tools must not prevent the main application opening.
+- validate input values before creating commands.
+- the UI must not show a command as accepted before an ACK or state update confirms it.
+- provide clear connection and error states.
+- reconnect/disconnect cleanly; no stale callbacks or disposed-object reuse.
+
+Do not confuse a single successful runner launch with complete runtime readiness. Ensure the startup design is defensively correct on normal Windows 10/11 machines.
+
+PART 4 — IOS CAMERA AND APP-LIFECYCLE REVIEW
+-------------------------------------------
+Review the complete Swift source and project configuration for:
+- iOS 26 compatibility and safe iOS 27 availability guards.
+- correct Apple AVFoundation / Cinematic / Depth APIs; never invent API names.
+- device/format capabilities before exposing or applying a feature.
+- safe camera device locking/unlocking and capture-session reconfiguration.
+- correct camera start, stop, interruption, background/foreground and permission flows.
+- camera mode transitions and rollback on failed configuration.
+- focus points, locked lens position and Cinematic focus metadata handling.
+- exposure/ISO/shutter, white balance/tint, optical/digital zoom and stabilization limits.
+- physically fixed aperture versus simulated depth-of-field aperture; never describe a simulation as a physical lens control.
+- torch and microphone capability checks.
+- audio session configuration, interruptions and lifecycle.
+- encoder ownership, callbacks, timestamps, parameter sets, IDR/keyframe recovery, bitrate and format reconfiguration.
+- local movie recording finalization and file safety.
+- privacy usage descriptions, local-network and Bonjour declarations.
+- Swift concurrency and actor/thread safety.
+
+Do not claim support for iOS 27 merely because the project compiles with a newer SDK. Use availability guards and capability detection. Be explicit about features that cannot be truthfully supported on some devices.
+
+PART 5 — PROTOCOL AND MEDIA INTEROPERABILITY
+-------------------------------------------
+The iOS source currently declares the following as a starting reference. Verify every byte, field, type, enum and semantic detail directly against all implementations in the ZIP:
+
+- Magic ASCII GEM1 / UInt32 0x47454D31.
+- Protocol version 1.
+- TCP port 48210.
+- 16-byte top-level header, network byte order.
+- Maximum payload length 16 MiB.
+- Bonjour service _gemcamera._tcp.
+- Packet types: hello=1, capabilityManifest=2, stateSnapshot=3, commandRequest=4, commandAck=5, videoConfig=10, videoFrame=11, depthFrame=12, audioConfig=20, audioFrame=21, telemetry=30, heartbeatPing=40, heartbeatPong=41, errorReport=50.
+- Video codec bytes: H.264=1, HEVC=2.
+- Video media header currently declared as 16 bytes; audio media header as 12 bytes.
+- Command actions include selectCamera, setCaptureMode, setFormat, setCodecAndBitrate, setZoom, setFocus, setExposure, setWhiteBalance, setSimulatedAperture, setStabilization, setTorch, setOrientation, setMicrophone, setRecording and requestKeyframe.
+
+Audit:
+- Byte order, framing, payload lengths, unknown types, partial/coalesced reads and malformed payloads.
+- TCP read/write concurrency and sequence numbers.
+- heartbeat direction, timeout and reconnect.
+- JSON key casing, numeric types, enums and optional/null fields.
+- command ID, ACK, rejected/clamped status, revision ordering and race handling.
+- initial handshake and capability/state exchange.
+- configuration changes and the need to send fresh codec config/parameter sets with keyframes.
+- Annex-B vs length-prefixed NAL units and SPS/PPS/VPS handling.
+- video PTS, frame duration, orientation and time base.
+- audio PCM layout, sample count, channel count, timestamps, sample rate and synchronization.
+- backpressure and keyframe recovery.
+- depth frame packet handling (do not silently treat depth packets as ordinary color video).
+- recorder startup/stop, process cancellation, stderr/stdout draining, muxing and preservation of timestamps.
+- ensure no command or packet is interpreted differently by Windows and iOS.
+
+If the Windows app does not currently handle a packet type or capability that the iOS side sends, either implement it correctly or explicitly negotiate/disable it. Do not silently parse a different protocol.
+
+PART 6 — FIX THE SOURCE
+-----------------------
+Make the necessary source changes now. This is not merely a code review report.
+
+Quality requirements:
+- Maintainable architecture with clear ownership of UI, networking, state, camera capture, encoding and recording.
+- Cancellation and disposal are deterministic.
+- All queues and buffers are bounded.
+- All untrusted network inputs are validated.
+- Failures are reported and recoverable where possible.
+- UI state reflects confirmed application/device state.
+- No hidden no-op controls, fake success, silent data loss, or misleading feature labels.
+- No secrets, credentials or personal machine paths.
+- Preserve the user's unsigned iOS IPA requirement; do not add signing credentials or force code signing.
+
+DO NOT BUILD OR TEST
+--------------------
+The user wants you to repair code and return it. ChatGPT will perform GitHub builds/tests after reviewing your output.
+- Do not run dotnet build/publish/test.
+- Do not run xcodebuild, XCTest, simulators or emulators.
+- Do not execute GitHub Actions or access GitHub.
+- Do not claim the app was launched or the stream was tested.
+- Static analysis and source reasoning only.
+
+MANDATORY TXT DELIVERABLES
+--------------------------
+Return actual downloadable text files. Do not provide only a narrative.
+
+1. GEMINI_FIXED_SOURCE_FILES.txt
+   - This is the critical deliverable.
+   - Include the COMPLETE, exact contents of every changed or newly created file.
+   - Start each file with a clear marker:
+     ===== BEGIN FILE: relative/path/from/repository/root =====
+     [entire file content, no omissions]
+     ===== END FILE: relative/path/from/repository/root =====
+   - Do not include only snippets or changed functions.
+   - No ellipses, placeholders, "same as before", pseudo-code or truncated output.
+   - Preserve exact repository-relative paths.
+   - If many files must change, split into numbered TXT files rather than truncating.
+   - If the architecture is rewritten, include every new/changed file required for the complete migration.
+
+2. GEMINI_ARCHITECTURE_AND_AUDIT.txt
+   - State explicitly whether architecture was retained, partially redesigned or fully rewritten.
+   - Explain source evidence and root cause(s).
+   - Describe the old and new component boundaries and data/control flow.
+   - List every defect found, severity, affected file(s), and exact fix.
+   - List any remaining known risks or unsupported features honestly.
+   - Explain how the Windows startup failure is addressed.
+
+3. GEMINI_UPDATED_FILES.txt
+   - List every modified, deleted and new repository-relative path.
+   - Give a one-line reason for each.
+
+4. GEMINI_SOURCE.patch.txt
+   - Provide a unified diff against the supplied ZIP snapshot wherever practical.
+   - Include additions/deletions/renames.
+   - The full-file TXT deliverable above remains authoritative if the patch cannot be made.
+
+5. GEMINI_NOT_TESTED.txt
+   - State that no builds, launches, tests or GitHub actions were run.
+   - List anything that remains unverified.
+
+FINAL RESPONSE
+--------------
+Provide links to all TXT deliverables. State the architecture decision and the most important root causes. Do not claim testing or installation readiness. Do not return only advice; the complete corrected source files are required.
+
+Do not ask the user for credentials or repository access. Begin by reading the ZIP source tree and then complete the audit and code repair.
