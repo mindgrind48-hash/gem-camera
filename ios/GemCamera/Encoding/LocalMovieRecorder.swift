@@ -93,16 +93,30 @@ public final class LocalMovieRecorder: NSObject, AVCaptureFileOutputRecordingDel
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withFullDate, .withTime, .withDashSeparatorInDate]
         let stamp = formatter.string(from: Date()).replacingOccurrences(of: ":", with: "-")
-        let url = docs.appendingPathComponent("GemCamera_\(stamp).mov")
+        let uniqueSuffix = String(UUID().uuidString.prefix(8))
+        let url = docs.appendingPathComponent("GemCamera_\(stamp)_\(uniqueSuffix).mov")
 
         completionLock.withLock { $0 = onFinish }
         movieOutput.startRecording(to: url, recordingDelegate: self)
         return true
     }
 
-    public func stopRecording() {
-        guard movieOutput.isRecording else { return }
+    @discardableResult
+    public func stopRecording() -> Bool {
+        guard movieOutput.isRecording else { return false }
         movieOutput.stopRecording()
+        return true
+    }
+
+    public func syncVideoConnection(stabilizationMode: AVCaptureVideoStabilizationMode, orientationDegrees: Int, isMirrored: Bool) {
+        guard let conn = movieOutput.connection(with: .video) else { return }
+        conn.preferredVideoStabilizationMode = stabilizationMode
+        if conn.isVideoRotationAngleSupported(CGFloat(orientationDegrees)) {
+            conn.videoRotationAngle = CGFloat(orientationDegrees)
+        }
+        if conn.isVideoMirroringSupported {
+            conn.isVideoMirrored = isMirrored
+        }
     }
 
     public func fileOutput(

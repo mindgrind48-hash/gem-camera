@@ -229,10 +229,13 @@ public final class CameraEngine: ObservableObject {
     @Published public private(set) var exposureDurationSeconds: Double = 1.0 / 60.0
     @Published public private(set) var exposureDurationRange: ClosedRange<Double> = (1.0 / 8000.0)...(1.0 / 15.0)
     @Published public private(set) var exposureBias: Float = 0.0
+    @Published public private(set) var exposureBiasRange: ClosedRange<Float> = -4.0...4.0
+    @Published public private(set) var supportsCustomExposure: Bool = true
 
     @Published public private(set) var whiteBalanceMode: String = "continuousAuto"
     @Published public private(set) var temperatureKelvin: Float = 5200
     @Published public private(set) var tint: Float = 0
+    @Published public private(set) var supportsLockedWhiteBalance: Bool = true
 
     @Published public private(set) var simulatedAperture: Float? = nil
     @Published public private(set) var simulatedApertureRange: ClosedRange<Float>? = nil
@@ -266,6 +269,7 @@ public final class CameraEngine: ObservableObject {
 
     public var onStateChanged: (() -> Void)?
     public var onErrorReport: ((ErrorReportMessage) -> Void)?
+    public var onAudioInputsChanged: (() -> Void)?
 
     // Dedicated serial queues
     private nonisolated let sessionQueue = DispatchQueue(label: "com.gemcamera.session", qos: .userInitiated)
@@ -360,6 +364,16 @@ public final class CameraEngine: ObservableObject {
         }
         isRunning = false
         statusText = "Stopped"
+    }
+
+    public func handleSceneBecameActive() async {
+        guard !activeCameraId.isEmpty else { return }
+        if audioPermissionGranted {
+            try? audioEngine.reactivateAudioSession()
+        }
+        await startSessionRunning()
+        updateLiveStatusText()
+        onStateChanged?()
     }
 
     private func startSessionRunning() async {
@@ -496,6 +510,9 @@ public final class CameraEngine: ObservableObject {
             let durationSeconds: Double
             let hasTorch: Bool
             let supportsManualFocus: Bool
+            let supportsCustomExposure: Bool
+            let supportsLockedWhiteBalance: Bool
+            let exposureBiasRange: ClosedRange<Float>
             let stabilizationModes: [String]
             let appliedStabilization: String
             let simulatedApertureSupported: Bool
@@ -558,6 +575,12 @@ public final class CameraEngine: ObservableObject {
                     } else {
                         let newInput = try AVCaptureDeviceInput(device: device)
                         let adapter = AVCaptureSessionInputAdapter(session: box.session)
+                        let hadDepthBeforeSwitch = box.session.outputs.contains(box.depthOutput)
+                        if hadDepthBeforeSwitch {
+                            box.session.beginConfiguration()
+                            box.session.removeOutput(box.depthOutput)
+                            box.session.commitConfiguration()
+                        }
 
                         // Transactional swap: restores previousInput automatically if canAddInput(newInput) fails.
                         do {
@@ -576,6 +599,12 @@ public final class CameraEngine: ObservableObject {
                                 recorder.attach(to: box.session)
                             }
                         } catch let switchErr as CameraSwitchError {
+                            if hadDepthBeforeSwitch && !box.session.outputs.contains(box.depthOutput) && box.session.canAddOutput(box.depthOutput) {
+                                box.session.beginConfiguration()
+                                box.session.addOutput(box.depthOutput)
+                                box.depthOutput.connection(with: .depthData)?.isEnabled = true
+                                box.session.commitConfiguration()
+                            }
                             throw CameraEngineError.configuration(switchErr.localizedDescription)
                         }
 
@@ -635,6 +664,11 @@ public final class CameraEngine: ObservableObject {
                             videoConn.isVideoMirrored = (device.position == .front)
                         }
                     }
+                    recorder.syncVideoConnection(
+                        stabilizationMode: FormatValidator.stabilizationMode(from: appliedStab),
+                        orientationDegrees: currentOrientation,
+                        isMirrored: device.position == .front
+                    )
                     bridge.setOrientationDegrees(UInt16(currentOrientation))
 
                     let activeZoomRange = FormatValidator.zoomRange(
@@ -667,6 +701,11 @@ public final class CameraEngine: ObservableObject {
                         simCurrent = activeInput.simulatedAperture
                     }
 
+                    let safeMinBias: Float = device.minExposureTargetBias.isFinite ? device.minExposureTargetBias : -4.0
+                    let safeMaxBias: Float = (device.maxExposureTargetBias.isFinite && device.maxExposureTargetBias > safeMinBias)
+                        ? device.maxExposureTargetBias
+                        : max(safeMinBias + 0.1, 4.0)
+
                     let combinedWarning = [transition.warningMessage, audioAttachError]
                         .compactMap { $0 }
                         .joined(separator: " ")
@@ -690,6 +729,9 @@ public final class CameraEngine: ObservableObject {
                         durationSeconds: CMTimeGetSeconds(device.exposureDuration),
                         hasTorch: device.hasTorch,
                         supportsManualFocus: device.isLockingFocusWithCustomLensPositionSupported && (transition.appliedMode != .cinematic),
+                        supportsCustomExposure: device.isExposureModeSupported(.custom),
+                        supportsLockedWhiteBalance: device.isWhiteBalanceModeSupported(.locked),
+                        exposureBiasRange: safeMinBias...safeMaxBias,
                         stabilizationModes: supportedStab,
                         appliedStabilization: appliedStab,
                         simulatedApertureSupported: simSupported,
@@ -728,6 +770,9 @@ public final class CameraEngine: ObservableObject {
             hasTorch = s.hasTorch
             if !s.hasTorch { torchEnabled = false }
             supportsManualFocus = s.supportsManualFocus
+            supportsCustomExposure = s.supportsCustomExposure
+            supportsLockedWhiteBalance = s.supportsLockedWhiteBalance
+            exposureBiasRange = s.exposureBiasRange
             if s.mode == .cinematic {
                 focusMode = "continuousAuto"
                 activeFocusSummary = "Cinematic AF (Tap preview to track)"
@@ -867,10 +912,42 @@ public final class CameraEngine: ObservableObject {
         }
     }
 
-    public func setExposure(mode: String, iso: Float? = nil, durationSeconds: Double? = nil, bias: Float? = nil, pointOfInterest: CGPoint? = nil) {
+    @discardableResult
+    public func setExposure(mode: String, iso: Float? = nil, durationSeconds: Double? = nil, bias: Float? = nil, pointOfInterest: CGPoint? = nil) -> CameraOperationResult {
+        guard ["continuousAuto", "custom", "locked"].contains(mode) else {
+            return .rejected(reason: "Unsupported exposure mode '\(mode)'.")
+        }
+        if mode == "custom" && !supportsCustomExposure {
+            return .rejected(reason: "Custom exposure is unsupported on the active camera.")
+        }
+        if let iso, !iso.isFinite {
+            return .rejected(reason: "Invalid ISO value.")
+        }
+        if let durationSeconds, (!durationSeconds.isFinite || durationSeconds <= 0) {
+            return .rejected(reason: "Invalid exposure duration value.")
+        }
+        if let bias, !bias.isFinite {
+            return .rejected(reason: "Invalid exposure bias value.")
+        }
+        if let poi = pointOfInterest, (!poi.x.isFinite || !poi.y.isFinite) {
+            return .rejected(reason: "Invalid exposure point of interest.")
+        }
+
         let clampedISO = iso.map { min(max($0, isoRange.lowerBound), isoRange.upperBound) }
         let clampedDur = durationSeconds.map { min(max($0, exposureDurationRange.lowerBound), exposureDurationRange.upperBound) }
-        let clampedBias = bias.map { min(max($0, -4.0), 4.0) }
+        let clampedBias = bias.map { min(max($0, exposureBiasRange.lowerBound), exposureBiasRange.upperBound) }
+        let normalizedPOI = pointOfInterest.map { CGPoint(x: min(max($0.x, 0), 1), y: min(max($0.y, 0), 1)) }
+
+        var clampReasons: [String] = []
+        if let raw = iso, let clamped = clampedISO, abs(raw - clamped) > 0.5 {
+            clampReasons.append("ISO clamped to \(Int(isoRange.lowerBound))–\(Int(isoRange.upperBound))")
+        }
+        if let raw = durationSeconds, let clamped = clampedDur, abs(raw - clamped) > 1e-6 {
+            clampReasons.append("Shutter duration clamped to active format limits")
+        }
+        if let raw = bias, let clamped = clampedBias, abs(raw - clamped) > 0.01 {
+            clampReasons.append("Exposure bias clamped to active range")
+        }
 
         let box = stateBox
         sessionQueue.async {
@@ -878,7 +955,7 @@ public final class CameraEngine: ObservableObject {
             do {
                 try device.lockForConfiguration()
                 defer { device.unlockForConfiguration() }
-                if let poi = pointOfInterest, device.isExposurePointOfInterestSupported {
+                if let poi = normalizedPOI, device.isExposurePointOfInterestSupported {
                     device.exposurePointOfInterest = poi
                 }
                 if mode == "custom", device.isExposureModeSupported(.custom) {
@@ -907,11 +984,32 @@ public final class CameraEngine: ObservableObject {
         if let d = clampedDur { self.exposureDurationSeconds = d }
         if let b = clampedBias { self.exposureBias = b }
         onStateChanged?()
+        if !clampReasons.isEmpty {
+            return .clamped(reason: clampReasons.joined(separator: "; "))
+        }
+        return .applied
     }
 
-    public func setWhiteBalance(mode: String, temperatureKelvin: Float? = nil, tint: Float? = nil) {
-        let clampedTemp = min(max(temperatureKelvin ?? self.temperatureKelvin, 2500), 10000)
-        let clampedTint = min(max(tint ?? self.tint, -150), 150)
+    @discardableResult
+    public func setWhiteBalance(mode: String, temperatureKelvin: Float? = nil, tint: Float? = nil) -> CameraOperationResult {
+        guard ["continuousAuto", "locked"].contains(mode) else {
+            return .rejected(reason: "Unsupported white balance mode '\(mode)'.")
+        }
+        if mode == "locked" && !supportsLockedWhiteBalance {
+            return .rejected(reason: "Locked white balance is unsupported on the active camera.")
+        }
+        if let temperatureKelvin, !temperatureKelvin.isFinite {
+            return .rejected(reason: "Invalid white balance temperature.")
+        }
+        if let tint, !tint.isFinite {
+            return .rejected(reason: "Invalid white balance tint.")
+        }
+
+        let rawTemp = temperatureKelvin ?? self.temperatureKelvin
+        let rawTint = tint ?? self.tint
+        let clampedTemp = min(max(rawTemp, 2500), 10000)
+        let clampedTint = min(max(rawTint, -150), 150)
+        let wasClamped = abs(rawTemp - clampedTemp) > 0.5 || abs(rawTint - clampedTint) > 0.5
 
         let box = stateBox
         sessionQueue.async {
@@ -940,6 +1038,10 @@ public final class CameraEngine: ObservableObject {
         self.temperatureKelvin = clampedTemp
         self.tint = clampedTint
         onStateChanged?()
+        if wasClamped {
+            return .clamped(reason: "White balance clamped to 2500–10000K / -150–150 tint.")
+        }
+        return .applied
     }
 
     @discardableResult
@@ -997,30 +1099,58 @@ public final class CameraEngine: ObservableObject {
         }
         return .applied
     }
-    public func setStabilization(_ mode: String) {
-        guard availableStabilizationModes.contains(mode) else { return }
+    @discardableResult
+    public func setStabilization(_ mode: String) -> CameraOperationResult {
+        guard availableStabilizationModes.contains(mode) else {
+            return .rejected(reason: "Stabilization mode '\(mode)' unsupported on active format.")
+        }
         stabilizationMode = mode
         let box = stateBox
+        let recorder = localRecorder
+        let stabMode = FormatValidator.stabilizationMode(from: mode)
+        let orientation = orientationDegrees
+        let isFront = (activeCameraPosition == "front")
         sessionQueue.async {
             if let conn = box.videoOutput.connection(with: .video) {
-                conn.preferredVideoStabilizationMode = FormatValidator.stabilizationMode(from: mode)
+                conn.preferredVideoStabilizationMode = stabMode
             }
+            recorder.syncVideoConnection(stabilizationMode: stabMode, orientationDegrees: orientation, isMirrored: isFront)
         }
         onStateChanged?()
+        return .applied
     }
 
-    public func setTorch(enabled: Bool, level: Float? = nil) {
+    @discardableResult
+    public func setTorch(enabled: Bool, level: Float? = nil) -> CameraOperationResult {
+        if let level, !level.isFinite {
+            return .rejected(reason: "Invalid torch level.")
+        }
         guard hasTorch else {
             torchEnabled = false
-            warningBanner = "Torch is unavailable on the selected camera."
-            return
+            if enabled {
+                warningBanner = "Torch is unavailable on the selected camera."
+                onStateChanged?()
+                return .rejected(reason: "Active camera has no torch.")
+            }
+            onStateChanged?()
+            return .applied
         }
-        let clampedLevel = min(max(level ?? torchLevel, 0.05), 1.0)
+        let rawLevel = level ?? torchLevel
+        let clampedLevel = min(max(rawLevel, 0.05), 1.0)
+        let wasClamped = enabled && abs(rawLevel - clampedLevel) > 0.001
         torchEnabled = enabled
         torchLevel = clampedLevel
         let box = stateBox
-        sessionQueue.async {
-            guard let device = box.videoInput?.device, device.hasTorch, device.isTorchAvailable else { return }
+        sessionQueue.async { [weak self] in
+            guard let device = box.videoInput?.device, device.hasTorch else { return }
+            if enabled && !device.isTorchAvailable {
+                Task { @MainActor [weak self] in
+                    self?.torchEnabled = false
+                    self?.warningBanner = "Torch is currently unavailable (thermal or hardware limit)."
+                    self?.onStateChanged?()
+                }
+                return
+            }
             do {
                 try device.lockForConfiguration()
                 defer { device.unlockForConfiguration() }
@@ -1029,69 +1159,112 @@ public final class CameraEngine: ObservableObject {
                 } else {
                     device.torchMode = .off
                 }
-            } catch {}
+            } catch {
+                Task { @MainActor [weak self] in
+                    self?.torchEnabled = false
+                    self?.warningBanner = "Torch control failed: \(error.localizedDescription)"
+                    self?.onStateChanged?()
+                }
+            }
         }
         onStateChanged?()
+        if wasClamped {
+            return .clamped(reason: "Torch level clamped to 0.05–1.0.")
+        }
+        return .applied
     }
 
-    public func setOrientation(degrees: Int) {
+    @discardableResult
+    public func setOrientation(degrees: Int) -> CameraOperationResult {
         let valid = [0, 90, 180, 270].contains(degrees) ? degrees : 90
+        let wasClamped = (valid != degrees)
         orientationDegrees = valid
         let box = stateBox
         let bridge = sampleBridge
+        let recorder = localRecorder
+        let stabMode = FormatValidator.stabilizationMode(from: stabilizationMode)
+        let isFront = (activeCameraPosition == "front")
         sessionQueue.async {
             if let conn = box.videoOutput.connection(with: .video),
                conn.isVideoRotationAngleSupported(CGFloat(valid)) {
                 conn.videoRotationAngle = CGFloat(valid)
             }
+            if !recorder.isRecording {
+                recorder.syncVideoConnection(stabilizationMode: stabMode, orientationDegrees: valid, isMirrored: isFront)
+            }
             bridge.setOrientationDegrees(UInt16(valid))
         }
         onStateChanged?()
+        if wasClamped {
+            return .clamped(reason: "Orientation adjusted to supported angle (\(valid)°).")
+        }
+        return .applied
     }
 
-    public func selectMicrophone(id: String) {
+    @discardableResult
+    public func selectMicrophone(id: String) -> CameraOperationResult {
         do {
             try audioEngine.selectMicrophone(id: id)
             activeMicrophoneId = id
             audioErrorMessage = nil
             onStateChanged?()
+            return .applied
         } catch {
             let msg = error.localizedDescription
             audioErrorMessage = msg
             warningBanner = msg
             onErrorReport?(ErrorReportMessage(code: "MIC_SELECT_FAILED", severity: "warning", message: msg, recoverable: true))
             onStateChanged?()
+            return .rejected(reason: msg)
         }
     }
 
-    public func toggleLocalRecording(start: Bool) {
+    @discardableResult
+    public func toggleLocalRecording(start: Bool) async -> CameraOperationResult {
         let recorder = localRecorder
         let orientation = orientationDegrees
-        sessionQueue.async {
-            if start {
-                let started = recorder.startRecording(orientationDegrees: orientation) { [weak self] result in
-                    Task { @MainActor [weak self] in
-                        guard let self else { return }
-                        self.isRecordingLocal = false
-                        if case .failure(let err) = result {
-                            self.warningBanner = "Recording error: \(err.localizedDescription)"
-                            self.onErrorReport?(ErrorReportMessage(code: "LOCAL_RECORDING_FAILED", severity: "warning", message: err.localizedDescription, recoverable: true))
-                        } else {
-                            self.statusText = "Saved recording"
+
+        let opResult: CameraOperationResult = await withCheckedContinuation { continuation in
+            sessionQueue.async {
+                if start {
+                    if recorder.isRecording {
+                        continuation.resume(returning: .applied)
+                        return
+                    }
+                    let started = recorder.startRecording(orientationDegrees: orientation) { [weak self] result in
+                        Task { @MainActor [weak self] in
+                            guard let self else { return }
+                            self.isRecordingLocal = false
+                            if case .failure(let err) = result {
+                                self.warningBanner = "Recording error: \(err.localizedDescription)"
+                                self.onErrorReport?(ErrorReportMessage(code: "LOCAL_RECORDING_FAILED", severity: "warning", message: err.localizedDescription, recoverable: true))
+                            } else {
+                                self.statusText = "Saved recording"
+                            }
+                            self.onStateChanged?()
                         }
-                        self.onStateChanged?()
                     }
-                }
-                if started {
-                    Task { @MainActor [weak self] in
-                        self?.isRecordingLocal = true
-                        self?.onStateChanged?()
+                    if started {
+                        continuation.resume(returning: .applied)
+                    } else {
+                        continuation.resume(returning: .rejected(reason: "Unable to start local movie recording (no active camera connection)."))
                     }
+                } else {
+                    _ = recorder.stopRecording()
+                    continuation.resume(returning: .applied)
                 }
-            } else {
-                recorder.stopRecording()
             }
         }
+
+        if start, case .applied = opResult {
+            isRecordingLocal = true
+        } else if !start {
+            isRecordingLocal = recorder.isRecording
+        } else if case .rejected(let reason) = opResult {
+            warningBanner = reason
+        }
+        onStateChanged?()
+        return opResult
     }
 
     public func makeStateSnapshot(revision: UInt64, ackCommandId: String? = nil) -> StateSnapshot {
@@ -1190,6 +1363,50 @@ public final class CameraEngine: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.refreshThermalState()
+            }
+        })
+
+        observers.append(nc.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] note in
+            let typeRaw = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) ?? 0
+            let optionsRaw = (note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt) ?? 0
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if typeRaw == AVAudioSession.InterruptionType.began.rawValue {
+                    self.warningBanner = "Audio session interrupted."
+                    self.onStateChanged?()
+                } else if typeRaw == AVAudioSession.InterruptionType.ended.rawValue {
+                    let options = AVAudioSession.InterruptionOptions(rawValue: optionsRaw)
+                    if options.contains(.shouldResume) && self.audioPermissionGranted {
+                        do {
+                            try self.audioEngine.reactivateAudioSession()
+                            self.audioErrorMessage = nil
+                        } catch {
+                            self.audioErrorMessage = "Audio resume failed: \(error.localizedDescription)"
+                        }
+                        self.onStateChanged?()
+                    }
+                }
+            }
+        })
+
+        observers.append(nc.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let updated = CapabilityManifest.discoverAudioInputs()
+                self.availableAudioInputs = updated
+                if !updated.contains(where: { $0.id == self.activeMicrophoneId }) {
+                    self.activeMicrophoneId = updated.first?.id ?? ""
+                }
+                self.onAudioInputsChanged?()
+                self.onStateChanged?()
             }
         })
 

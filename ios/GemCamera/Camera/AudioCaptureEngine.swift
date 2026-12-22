@@ -84,6 +84,10 @@ public final class AudioCaptureEngine: NSObject, AVCaptureAudioDataOutputSampleB
         try session.setActive(true)
     }
 
+    public func reactivateAudioSession() throws {
+        try AVAudioSession.sharedInstance().setActive(true)
+    }
+
     /// Selects a specific microphone input or data source ID (format: "portUID" or "portUID::dataSourceID").
     public func selectMicrophone(id: String) throws {
         let audioSession = AVAudioSession.sharedInstance()
@@ -184,23 +188,30 @@ public final class AudioCaptureEngine: NSObject, AVCaptureAudioDataOutputSampleB
         configLock.withLock { $0 = (sampleRate, channels) }
 
         guard let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
+        let totalLength = CMBlockBufferGetDataLength(blockBuffer)
+        guard totalLength > 0 else { return }
+
         var lengthAtOffset = 0
-        var totalLength = 0
+        var totalOut = 0
         var rawPointer: UnsafeMutablePointer<Int8>?
-        guard CMBlockBufferGetDataPointer(
+        let ptrStatus = CMBlockBufferGetDataPointer(
             blockBuffer,
             atOffset: 0,
             lengthAtOffsetOut: &lengthAtOffset,
-            totalLengthOut: &totalLength,
+            totalLengthOut: &totalOut,
             dataPointerOut: &rawPointer
-        ) == kCMBlockBufferNoErr, let rawPointer, totalLength > 0 else {
-            return
-        }
+        )
 
-        let isFloat = (asbd.mFormatFlags & kAudioFormatFlagIsFloat) != 0
-        let isSignedInt = (asbd.mFormatFlags & kAudioFormatFlagIsSignedInteger) != 0
-        let isNonInterleaved = (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
-        let bits = Int(asbd.mBitsPerChannel)
+        var contiguousCopy: Data?
+        if ptrStatus != kCMBlockBufferNoErr || rawPointer == nil || lengthAtOffset < totalLength {
+            var copy = Data(count: totalLength)
+            let copyStatus = copy.withUnsafeMutableBytes { dst -> OSStatus in
+                guard let base = dst.baseAddress else { return kCMBlockBufferBadPointerParameterErr }
+                return CMBlockBufferCopyDataBytes(blockBuffer, atOffset: 0, dataLength: totalLength, destination: base)
+            }
+            guard copyStatus == kCMBlockBufferNoErr else { return }
+            contiguousCopy = copy
+        }
 
         let totalSamples = numFrames * channels
         var floatOutput = Data(count: totalSamples * MemoryLayout<Float>.size)
@@ -210,54 +221,35 @@ public final class AudioCaptureEngine: NSObject, AVCaptureAudioDataOutputSampleB
         var leftPeak: Float = 0
         var rightPeak: Float = 0
 
-        floatOutput.withUnsafeMutableBytes { outRaw in
-            let outFloats = outRaw.bindMemory(to: Float.self)
-
-            if isFloat && bits == 32 {
-                let sampleCount = min(lengthAtOffset / MemoryLayout<Float>.size, totalSamples)
-                rawPointer.withMemoryRebound(to: Float.self, capacity: sampleCount) { src in
-                    for frame in 0..<numFrames {
-                        for ch in 0..<channels {
-                            let srcIndex = isNonInterleaved ? (ch * numFrames + frame) : (frame * channels + ch)
-                            let dstIndex = frame * channels + ch
-                            guard srcIndex < sampleCount, dstIndex < outFloats.count else { continue }
-                            let val = src[srcIndex].isFinite ? src[srcIndex] : 0
-                            outFloats[dstIndex] = val
-                            accumulate(val: val, channel: ch, leftSum: &leftSum, rightSum: &rightSum, leftPeak: &leftPeak, rightPeak: &rightPeak)
-                        }
-                    }
-                }
-            } else if isSignedInt && bits == 16 {
-                let sampleCount = min(lengthAtOffset / MemoryLayout<Int16>.size, totalSamples)
-                let scale: Float = 1.0 / 32768.0
-                rawPointer.withMemoryRebound(to: Int16.self, capacity: sampleCount) { src in
-                    for frame in 0..<numFrames {
-                        for ch in 0..<channels {
-                            let srcIndex = isNonInterleaved ? (ch * numFrames + frame) : (frame * channels + ch)
-                            let dstIndex = frame * channels + ch
-                            guard srcIndex < sampleCount, dstIndex < outFloats.count else { continue }
-                            let val = Float(src[srcIndex]) * scale
-                            outFloats[dstIndex] = val
-                            accumulate(val: val, channel: ch, leftSum: &leftSum, rightSum: &rightSum, leftPeak: &leftPeak, rightPeak: &rightPeak)
-                        }
-                    }
-                }
-            } else if isSignedInt && bits == 32 {
-                let sampleCount = min(lengthAtOffset / MemoryLayout<Int32>.size, totalSamples)
-                let scale: Float = 1.0 / 2147483648.0
-                rawPointer.withMemoryRebound(to: Int32.self, capacity: sampleCount) { src in
-                    for frame in 0..<numFrames {
-                        for ch in 0..<channels {
-                            let srcIndex = isNonInterleaved ? (ch * numFrames + frame) : (frame * channels + ch)
-                            let dstIndex = frame * channels + ch
-                            guard srcIndex < sampleCount, dstIndex < outFloats.count else { continue }
-                            let val = Float(src[srcIndex]) * scale
-                            outFloats[dstIndex] = val
-                            accumulate(val: val, channel: ch, leftSum: &leftSum, rightSum: &rightSum, leftPeak: &leftPeak, rightPeak: &rightPeak)
-                        }
-                    }
-                }
+        if let contiguousCopy {
+            contiguousCopy.withUnsafeBytes { buf in
+                guard let base = buf.baseAddress else { return }
+                convertAndMeterPCM(
+                    srcRaw: base,
+                    srcBytes: totalLength,
+                    asbd: asbd,
+                    numFrames: numFrames,
+                    channels: channels,
+                    floatOutput: &floatOutput,
+                    leftSum: &leftSum,
+                    rightSum: &rightSum,
+                    leftPeak: &leftPeak,
+                    rightPeak: &rightPeak
+                )
             }
+        } else if let rawPointer {
+            convertAndMeterPCM(
+                srcRaw: UnsafeRawPointer(rawPointer),
+                srcBytes: totalLength,
+                asbd: asbd,
+                numFrames: numFrames,
+                channels: channels,
+                floatOutput: &floatOutput,
+                leftSum: &leftSum,
+                rightSum: &rightSum,
+                leftPeak: &leftPeak,
+                rightPeak: &rightPeak
+            )
         }
 
         let framesD = Double(max(1, numFrames))
@@ -285,6 +277,72 @@ public final class AudioCaptureEngine: NSObject, AVCaptureAudioDataOutputSampleB
                 sampleCount: numFrames,
                 pcmFloat32Interleaved: floatOutput
             ))
+        }
+    }
+
+    private func convertAndMeterPCM(
+        srcRaw: UnsafeRawPointer,
+        srcBytes: Int,
+        asbd: AudioStreamBasicDescription,
+        numFrames: Int,
+        channels: Int,
+        floatOutput: inout Data,
+        leftSum: inout Double,
+        rightSum: inout Double,
+        leftPeak: inout Float,
+        rightPeak: inout Float
+    ) {
+        let isFloat = (asbd.mFormatFlags & kAudioFormatFlagIsFloat) != 0
+        let isSignedInt = (asbd.mFormatFlags & kAudioFormatFlagIsSignedInteger) != 0
+        let isNonInterleaved = (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
+        let bits = Int(asbd.mBitsPerChannel)
+        let totalSamples = numFrames * channels
+
+        floatOutput.withUnsafeMutableBytes { outRaw in
+            let outFloats = outRaw.bindMemory(to: Float.self)
+
+            if isFloat && bits == 32 {
+                let sampleCount = min(srcBytes / MemoryLayout<Float>.size, totalSamples)
+                let src = srcRaw.bindMemory(to: Float.self, capacity: sampleCount)
+                for frame in 0..<numFrames {
+                    for ch in 0..<channels {
+                        let srcIndex = isNonInterleaved ? (ch * numFrames + frame) : (frame * channels + ch)
+                        let dstIndex = frame * channels + ch
+                        guard srcIndex < sampleCount, dstIndex < outFloats.count else { continue }
+                        let val = src[srcIndex].isFinite ? src[srcIndex] : 0
+                        outFloats[dstIndex] = val
+                        accumulate(val: val, channel: ch, leftSum: &leftSum, rightSum: &rightSum, leftPeak: &leftPeak, rightPeak: &rightPeak)
+                    }
+                }
+            } else if isSignedInt && bits == 16 {
+                let sampleCount = min(srcBytes / MemoryLayout<Int16>.size, totalSamples)
+                let scale: Float = 1.0 / 32768.0
+                let src = srcRaw.bindMemory(to: Int16.self, capacity: sampleCount)
+                for frame in 0..<numFrames {
+                    for ch in 0..<channels {
+                        let srcIndex = isNonInterleaved ? (ch * numFrames + frame) : (frame * channels + ch)
+                        let dstIndex = frame * channels + ch
+                        guard srcIndex < sampleCount, dstIndex < outFloats.count else { continue }
+                        let val = Float(src[srcIndex]) * scale
+                        outFloats[dstIndex] = val
+                        accumulate(val: val, channel: ch, leftSum: &leftSum, rightSum: &rightSum, leftPeak: &leftPeak, rightPeak: &rightPeak)
+                    }
+                }
+            } else if isSignedInt && bits == 32 {
+                let sampleCount = min(srcBytes / MemoryLayout<Int32>.size, totalSamples)
+                let scale: Float = 1.0 / 2147483648.0
+                let src = srcRaw.bindMemory(to: Int32.self, capacity: sampleCount)
+                for frame in 0..<numFrames {
+                    for ch in 0..<channels {
+                        let srcIndex = isNonInterleaved ? (ch * numFrames + frame) : (frame * channels + ch)
+                        let dstIndex = frame * channels + ch
+                        guard srcIndex < sampleCount, dstIndex < outFloats.count else { continue }
+                        let val = Float(src[srcIndex]) * scale
+                        outFloats[dstIndex] = val
+                        accumulate(val: val, channel: ch, leftSum: &leftSum, rightSum: &rightSum, leftPeak: &leftPeak, rightPeak: &rightPeak)
+                    }
+                }
+            }
         }
     }
 

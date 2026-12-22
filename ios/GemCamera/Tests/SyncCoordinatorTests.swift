@@ -85,4 +85,31 @@ final class SyncCoordinatorTests: XCTestCase {
         XCTAssertNil(coordinator.camera.simulatedAperture)
         XCTAssertNotNil(coordinator.camera.warningBanner)
     }
+
+    @MainActor
+    func testCommandAckRevisionMatchesCoordinatorStateRevisionAndRejectsInvalidParameters() async {
+        let coordinator = SyncCoordinator()
+        let before = coordinator.stateRevision
+
+        let badExposure = CommandRequest(
+            commandId: "cmd-exp-bad",
+            baseRevision: before,
+            action: .setExposure,
+            parameters: ["mode": .string("bogusMode")]
+        )
+        let ack = await coordinator.handleCommandRequest(badExposure)
+        XCTAssertEqual(ack.status, .rejected)
+        XCTAssertEqual(ack.newRevision, coordinator.stateRevision)
+        XCTAssertEqual(coordinator.stateRevision, before + 1)
+
+        let badRec = CommandRequest(
+            commandId: "cmd-rec-missing",
+            baseRevision: coordinator.stateRevision,
+            action: .setRecording,
+            parameters: [:]
+        )
+        let recAck = await coordinator.handleCommandRequest(badRec)
+        XCTAssertEqual(recAck.status, .rejected)
+        XCTAssertEqual(recAck.newRevision, coordinator.stateRevision)
+    }
 }

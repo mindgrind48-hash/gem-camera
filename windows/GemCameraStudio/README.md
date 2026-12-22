@@ -2,34 +2,27 @@
 
 Native Windows companion for the **Gem Camera iOS app** in this repository.
 
-It connects to the iPhone's TCP listener on port **48210** and implements the same
-GEM1 framing, packet types, JSON control messages, and media-frame headers used by
-`ios/GemCamera`.
+It discovers Gem Camera via Bonjour/mDNS (`_gemcamera._tcp`) or connects manually over TCP port **48210**, speaking the exact same **GEM1** protocol, packet types, JSON control messages, and media headers implemented in `ios/GemCamera`.
 
 ## Features
 
-- Connect to the Gem Camera iPhone app over the same Wi-Fi network.
-- Read the phone's hello, capability manifest, state snapshot, and telemetry packets.
-- Send camera selection, capture mode, resolution/FPS, H.264/HEVC bitrate, zoom,
-  focus, exposure, white-balance, simulated-aperture, stabilization, torch, and
-  iPhone-local-recording commands.
-- Preview incoming H.264/HEVC video in an FFplay window.
-- Record incoming video and PCM audio on the PC and mux to MP4 with FFmpeg.
+- Automatic local-network discovery of Gem Camera (`_gemcamera._tcp.local.`) plus manual IP/port entry (including `127.0.0.1` for USB tunnels).
+- Full GEM1 handshake, capability manifest parsing, monotonic `stateRevision` tracking, active heartbeat/RTT monitoring, and ACK-confirmed remote commands.
+- Capability-gated remote camera controls: camera selection, Standard/Cinematic/Depth modes, camera-supported resolution and FPS lists (keeping `cinematicFps` separate), H.264/HEVC codec & bitrate, zoom, standard manual/tap focus & Cinematic tracking/fixed focus, exposure, white balance, Cinematic simulated aperture (explicitly distinguished from hardware-fixed optical aperture), format-supported stabilization modes, orientation, torch, microphone selection, keyframe recovery, and iPhone local recording.
+- Bounded non-blocking live video preview via bundled `ffplay.exe` (video-only preview; audio is metered and recorded in PC MP4 captures).
+- Bounded PC recording (video + PCM Float32LE audio, aligned on first IDR keyframe and PTS timestamps) muxed to MP4 when `ffmpeg.exe` is available.
+- Missing optional FFplay/FFmpeg binaries never prevent the application from launching.
+
+## Diagnostics
+
+Startup and runtime logs are written to:
+
+`%LOCALAPPDATA%\GemCameraStudio\studio.log` and `%LOCALAPPDATA%\GemCameraStudio\startup.log`
 
 ## Build
 
 ```powershell
-dotnet publish GemCameraStudio.csproj -c Release -r win-x64 --self-contained true
+dotnet publish GemCameraStudio.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true
 ```
 
-The CI workflow bundles FFmpeg's `ffplay.exe`, `ffmpeg.exe`, and required DLLs.
-
-## Connect
-
-1. Run Gem Camera on the iPhone and keep it in the foreground.
-2. Put the Windows PC and iPhone on the same Wi-Fi network.
-3. Enter the iPhone's local IP address in Gem Camera Studio.
-4. Connect on TCP port 48210.
-
-This is a companion application written for Gem Camera's protocol. An iOS IPA cannot
-be converted into a Windows executable. No Gem Mirroring source or components are used.
+The GitHub Actions workflow bundles FFmpeg's `ffplay.exe`, `ffmpeg.exe`, and required DLLs alongside `GemCameraStudio.exe`.

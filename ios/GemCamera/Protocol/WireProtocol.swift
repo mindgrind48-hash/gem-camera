@@ -275,6 +275,10 @@ public struct GemPacketDeframer: Sendable {
             buffer.removeFirst(totalSize)
         }
 
+        if buffer.isEmpty {
+            buffer.removeAll(keepingCapacity: false)
+        }
+
         return packets
     }
 

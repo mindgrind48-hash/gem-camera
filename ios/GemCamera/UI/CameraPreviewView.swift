@@ -2,12 +2,26 @@ import AVFoundation
 import SwiftUI
 import UIKit
 
+public struct PreviewTapLocation: Sendable, Equatable {
+    public let devicePoint: CGPoint
+    public let viewPoint: CGPoint
+
+    public init(devicePoint: CGPoint, viewPoint: CGPoint) {
+        self.devicePoint = devicePoint
+        self.viewPoint = viewPoint
+    }
+}
+
 public struct CameraPreviewView: UIViewRepresentable {
     public let session: AVCaptureSession
     public let orientationDegrees: Int
-    public let onTapPoint: @MainActor (CGPoint) -> Void
+    public let onTapPoint: @MainActor (PreviewTapLocation) -> Void
 
-    public init(session: AVCaptureSession, orientationDegrees: Int, onTapPoint: @escaping @MainActor (CGPoint) -> Void) {
+    public init(
+        session: AVCaptureSession,
+        orientationDegrees: Int,
+        onTapPoint: @escaping @MainActor (PreviewTapLocation) -> Void
+    ) {
         self.session = session
         self.orientationDegrees = orientationDegrees
         self.onTapPoint = onTapPoint
@@ -28,6 +42,7 @@ public struct CameraPreviewView: UIViewRepresentable {
     }
 
     public func updateUIView(_ uiView: PreviewUIView, context: Context) {
+        context.coordinator.onTapPoint = onTapPoint
         if uiView.previewLayer.session !== session {
             uiView.previewLayer.session = session
         }
@@ -40,9 +55,9 @@ public struct CameraPreviewView: UIViewRepresentable {
     @MainActor
     public final class Coordinator: NSObject {
         weak var previewView: PreviewUIView?
-        let onTapPoint: @MainActor (CGPoint) -> Void
+        var onTapPoint: @MainActor (PreviewTapLocation) -> Void
 
-        init(onTapPoint: @escaping @MainActor (CGPoint) -> Void) {
+        init(onTapPoint: @escaping @MainActor (PreviewTapLocation) -> Void) {
             self.onTapPoint = onTapPoint
         }
 
@@ -50,7 +65,7 @@ public struct CameraPreviewView: UIViewRepresentable {
             guard let view = previewView else { return }
             let location = gesture.location(in: view)
             let devicePoint = view.previewLayer.captureDevicePointConverted(fromLayerPoint: location)
-            onTapPoint(devicePoint)
+            onTapPoint(PreviewTapLocation(devicePoint: devicePoint, viewPoint: location))
         }
     }
 }

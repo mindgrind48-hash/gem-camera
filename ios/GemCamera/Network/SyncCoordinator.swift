@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import UIKit
+import os
 
 /// Authoritative coordinator bridging CameraEngine, VideoToolboxEncoder, AudioCaptureEngine,
 /// and TransportServer with loop-free monotonic stateRevision synchronization.
@@ -18,15 +19,17 @@ public final class SyncCoordinator: ObservableObject {
     @Published public private(set) var measuredBitrateKbps: Double = 0
     @Published public private(set) var stateRevision: UInt64 = 0
 
-    private let jsonEncoder: JSONEncoder = {
-        let enc = JSONEncoder()
-        return enc
-    }()
+    private struct StreamConfigSyncState: Sendable {
+        var lastVideoConfigKey: String = ""
+        var lastAudioConfigKey: String = ""
+        var targetBitrateKbps: Int = 20_000
+    }
 
+    private let streamConfigLock = OSAllocatedUnfairLock(initialState: StreamConfigSyncState())
+    private let jsonEncoder = JSONEncoder()
     private let jsonDecoder = JSONDecoder()
     private nonisolated(unsafe) var telemetryTimer: Timer?
-    private var hasSentAudioConfig = false
-    private var lastSentVideoConfigKey = ""
+    private var remoteCommandDepth = 0
 
     public init(camera: CameraEngine = CameraEngine()) {
         self.camera = camera
@@ -44,18 +47,34 @@ public final class SyncCoordinator: ObservableObject {
         startTelemetryBroadcast()
     }
 
+    public func handleSceneBecameActive() async {
+        if case .stopped = connectionState {
+            transport.start(port: GemProtocolConstants.defaultTCPPort)
+        } else if case .failed = connectionState {
+            transport.start(port: GemProtocolConstants.defaultTCPPort)
+        }
+        await camera.handleSceneBecameActive()
+    }
+
     public func setCodec(_ codec: WireVideoCodec, bitrateKbps: Int? = nil) {
         selectedCodec = codec
         if let br = bitrateKbps {
             targetBitrateKbps = max(2_000, min(br, 100_000))
         }
-        lastSentVideoConfigKey = ""
+        let updatedBitrate = targetBitrateKbps
+        streamConfigLock.withLock { state in
+            state.targetBitrateKbps = updatedBitrate
+            state.lastVideoConfigKey = ""
+        }
         encoder.configure(codec: selectedCodec, bitrateKbps: targetBitrateKbps, fps: Double(camera.selectedFPS))
         broadcastStateSnapshot(ackCommandId: nil)
     }
 
     /// Processes a remote CommandRequest from Gem Camera Studio, returning CommandAck and updated revision.
     public func handleCommandRequest(_ request: CommandRequest) async -> CommandAck {
+        remoteCommandDepth += 1
+        defer { remoteCommandDepth = max(0, remoteCommandDepth - 1) }
+
         var status: CommandAckStatus = .applied
         var reason: String?
 
@@ -64,6 +83,10 @@ public final class SyncCoordinator: ObservableObject {
             if let camId = request.parameters["cameraId"]?.stringValue {
                 let opResult = await camera.selectCamera(id: camId)
                 applyOperationResult(opResult, status: &status, reason: &reason)
+                if status != .rejected {
+                    streamConfigLock.withLock { $0.lastVideoConfigKey = "" }
+                    encoder.configure(codec: selectedCodec, bitrateKbps: targetBitrateKbps, fps: Double(camera.selectedFPS))
+                }
             } else {
                 status = .rejected; reason = "Missing cameraId parameter."
             }
@@ -72,6 +95,10 @@ public final class SyncCoordinator: ObservableObject {
             if let raw = request.parameters["mode"]?.stringValue, let mode = CaptureMode(rawValue: raw) {
                 let opResult = await camera.setCaptureMode(mode)
                 applyOperationResult(opResult, status: &status, reason: &reason)
+                if status != .rejected {
+                    streamConfigLock.withLock { $0.lastVideoConfigKey = "" }
+                    encoder.configure(codec: selectedCodec, bitrateKbps: targetBitrateKbps, fps: Double(camera.selectedFPS))
+                }
             } else {
                 status = .rejected; reason = "Invalid capture mode."
             }
@@ -80,31 +107,39 @@ public final class SyncCoordinator: ObservableObject {
             let w = request.parameters["width"]?.intValue ?? camera.selectedResolution.width
             let h = request.parameters["height"]?.intValue ?? camera.selectedResolution.height
             let fps = request.parameters["fps"]?.intValue ?? camera.selectedFPS
-            let opResult = await camera.setFormat(resolution: VideoResolution(width: w, height: h), fps: fps)
-            applyOperationResult(opResult, status: &status, reason: &reason)
-            if status != .rejected {
-                encoder.configure(codec: selectedCodec, bitrateKbps: targetBitrateKbps, fps: Double(camera.selectedFPS))
+            if w <= 0 || h <= 0 || fps <= 0 {
+                status = .rejected; reason = "Invalid resolution or frame rate parameters."
+            } else {
+                let opResult = await camera.setFormat(resolution: VideoResolution(width: w, height: h), fps: fps)
+                applyOperationResult(opResult, status: &status, reason: &reason)
+                if status != .rejected {
+                    streamConfigLock.withLock { $0.lastVideoConfigKey = "" }
+                    encoder.configure(codec: selectedCodec, bitrateKbps: targetBitrateKbps, fps: Double(camera.selectedFPS))
+                }
             }
 
         case .setCodecAndBitrate:
             let codecStr = request.parameters["codec"]?.stringValue ?? selectedCodec.stringValue
             guard let codec = WireVideoCodec(stringValue: codecStr) else {
-                return sendAck(commandId: request.commandId, status: .rejected, reason: "Unsupported codec '\(codecStr)'.")
+                return sendAckAndSnapshot(commandId: request.commandId, status: .rejected, reason: "Unsupported codec '\(codecStr)'.")
             }
             let br = request.parameters["bitrateKbps"]?.intValue ?? targetBitrateKbps
             let clamped = max(2_000, min(br, 100_000))
             if clamped != br { status = .clamped; reason = "Bitrate clamped to 2000–100000 kbps." }
             selectedCodec = codec
             targetBitrateKbps = clamped
-            lastSentVideoConfigKey = ""
+            streamConfigLock.withLock { state in
+                state.targetBitrateKbps = clamped
+                state.lastVideoConfigKey = ""
+            }
             encoder.configure(codec: codec, bitrateKbps: clamped, fps: Double(camera.selectedFPS))
 
         case .setZoom:
-            if let zoom = request.parameters["zoomFactor"]?.doubleValue {
+            if let zoom = request.parameters["zoomFactor"]?.doubleValue, zoom.isFinite {
                 let opResult = camera.setZoom(zoom)
                 applyOperationResult(opResult, status: &status, reason: &reason)
             } else {
-                status = .rejected; reason = "Missing zoomFactor."
+                status = .rejected; reason = "Missing or invalid zoomFactor."
             }
 
         case .setFocus:
@@ -132,29 +167,28 @@ public final class SyncCoordinator: ObservableObject {
             let iso = request.parameters["iso"]?.doubleValue.map(Float.init)
             let dur = request.parameters["exposureDurationSeconds"]?.doubleValue
             let bias = request.parameters["exposureBias"]?.doubleValue.map(Float.init)
-            camera.setExposure(mode: mode, iso: iso, durationSeconds: dur, bias: bias)
+            let opResult = camera.setExposure(mode: mode, iso: iso, durationSeconds: dur, bias: bias)
+            applyOperationResult(opResult, status: &status, reason: &reason)
 
         case .setWhiteBalance:
             let mode = request.parameters["mode"]?.stringValue ?? "continuousAuto"
             let temp = request.parameters["temperatureKelvin"]?.doubleValue.map(Float.init)
             let tint = request.parameters["tint"]?.doubleValue.map(Float.init)
-            camera.setWhiteBalance(mode: mode, temperatureKelvin: temp, tint: tint)
+            let opResult = camera.setWhiteBalance(mode: mode, temperatureKelvin: temp, tint: tint)
+            applyOperationResult(opResult, status: &status, reason: &reason)
 
         case .setSimulatedAperture:
-            if let ap = request.parameters["simulatedAperture"]?.doubleValue {
+            if let ap = request.parameters["simulatedAperture"]?.doubleValue, ap.isFinite {
                 let opResult = camera.setSimulatedAperture(Float(ap))
                 applyOperationResult(opResult, status: &status, reason: &reason)
             } else {
-                status = .rejected; reason = "Missing simulatedAperture."
+                status = .rejected; reason = "Missing or invalid simulatedAperture."
             }
 
         case .setStabilization:
             if let mode = request.parameters["mode"]?.stringValue {
-                if camera.availableStabilizationModes.contains(mode) {
-                    camera.setStabilization(mode)
-                } else {
-                    status = .rejected; reason = "Stabilization mode '\(mode)' unsupported on active format."
-                }
+                let opResult = camera.setStabilization(mode)
+                applyOperationResult(opResult, status: &status, reason: &reason)
             } else {
                 status = .rejected; reason = "Missing stabilization mode."
             }
@@ -162,34 +196,42 @@ public final class SyncCoordinator: ObservableObject {
         case .setTorch:
             let enabled = request.parameters["enabled"]?.boolValue ?? false
             let level = request.parameters["level"]?.doubleValue.map(Float.init)
-            if !camera.hasTorch && enabled {
-                status = .rejected; reason = "Active camera has no torch."
-            } else {
-                camera.setTorch(enabled: enabled, level: level)
-            }
+            let opResult = camera.setTorch(enabled: enabled, level: level)
+            applyOperationResult(opResult, status: &status, reason: &reason)
 
         case .setOrientation:
-            let deg = request.parameters["degrees"]?.intValue ?? 90
-            camera.setOrientation(degrees: deg)
+            if let deg = request.parameters["degrees"]?.intValue {
+                let opResult = camera.setOrientation(degrees: deg)
+                applyOperationResult(opResult, status: &status, reason: &reason)
+            } else {
+                status = .rejected; reason = "Missing degrees parameter."
+            }
 
         case .setMicrophone:
             if let micId = request.parameters["microphoneId"]?.stringValue {
-                camera.selectMicrophone(id: micId)
+                let opResult = camera.selectMicrophone(id: micId)
+                applyOperationResult(opResult, status: &status, reason: &reason)
+                if status != .rejected {
+                    streamConfigLock.withLock { $0.lastAudioConfigKey = "" }
+                }
             } else {
                 status = .rejected; reason = "Missing microphoneId."
             }
 
         case .setRecording:
-            let start = request.parameters["recording"]?.boolValue ?? false
-            camera.toggleLocalRecording(start: start)
+            if let start = request.parameters["recording"]?.boolValue {
+                let opResult = await camera.toggleLocalRecording(start: start)
+                applyOperationResult(opResult, status: &status, reason: &reason)
+            } else {
+                status = .rejected; reason = "Missing recording boolean parameter."
+            }
 
         case .requestKeyframe:
+            streamConfigLock.withLock { $0.lastVideoConfigKey = "" }
             encoder.requestKeyframe()
         }
 
-        let ack = sendAck(commandId: request.commandId, status: status, reason: reason)
-        broadcastStateSnapshot(ackCommandId: request.commandId)
-        return ack
+        return sendAckAndSnapshot(commandId: request.commandId, status: status, reason: reason)
     }
 
     private func applyOperationResult(
@@ -214,25 +256,56 @@ public final class SyncCoordinator: ObservableObject {
     private func wirePipelines() {
         let vtEncoder = encoder
         let server = transport
+        let configLock = streamConfigLock
 
         camera.onVideoFrame = { frame in
             vtEncoder.encode(frame: frame)
         }
 
         camera.onStateChanged = { [weak self] in
-            self?.broadcastStateSnapshot(ackCommandId: nil)
+            guard let self, self.remoteCommandDepth == 0 else { return }
+            self.broadcastStateSnapshot(ackCommandId: nil)
+        }
+
+        camera.onAudioInputsChanged = { [weak self] in
+            guard let self else { return }
+            self.streamConfigLock.withLock { $0.lastAudioConfigKey = "" }
+            if case .connected = self.connectionState {
+                let manifest = CapabilityManifest.make()
+                self.sendJSON(manifest, type: .capabilityManifest, urgent: true)
+            }
         }
 
         camera.onErrorReport = { [weak self] report in
             self?.sendJSON(report, type: .errorReport, urgent: true)
         }
 
-        encoder.setEncodedFrameHandler { [weak self] unit in
+        encoder.setEncodedFrameHandler { unit in
+            // Emit VideoConfig synchronously onto TransportServer's serial networkQueue
+            // strictly BEFORE the keyframe packet so the client always receives config first.
             if unit.isKeyframe && unit.parameterSetsIncluded {
-                Task { @MainActor [weak self] in
-                    self?.sendVideoConfigIfNeeded(unit: unit)
+                let key = "\(unit.codec.stringValue)-\(unit.width)x\(unit.height)-\(Int(round(unit.fps)))-\(unit.parameterSetsBase64.joined(separator: ","))"
+                let bitrateForConfig: Int? = configLock.withLock { state in
+                    guard key != state.lastVideoConfigKey else { return nil }
+                    state.lastVideoConfigKey = key
+                    return state.targetBitrateKbps
+                }
+                if let bitrateKbps = bitrateForConfig {
+                    let msg = VideoConfigMessage(
+                        codec: unit.codec.stringValue,
+                        width: unit.width,
+                        height: unit.height,
+                        fps: unit.fps,
+                        bitrateKbps: bitrateKbps,
+                        colorPrimaries: "bt709",
+                        parameterSetsBase64: unit.parameterSetsBase64
+                    )
+                    if let configData = try? JSONEncoder().encode(msg) {
+                        server.sendControlPacket(type: .videoConfig, payload: configData, urgent: true)
+                    }
                 }
             }
+
             var flags: VideoFrameFlags = []
             if unit.isKeyframe { flags.insert(.keyframe) }
             if unit.parameterSetsIncluded { flags.insert(.parameterSetsIncluded) }
@@ -250,10 +323,26 @@ public final class SyncCoordinator: ObservableObject {
             server.sendMediaPacket(type: .videoFrame, payload: payload, isKeyframe: unit.isKeyframe)
         }
 
-        camera.audioEngine.setAudioFrameHandler { [weak self] frame in
-            Task { @MainActor [weak self] in
-                self?.sendAudioConfigIfNeeded(sampleRate: frame.sampleRate, channels: frame.channels)
+        camera.audioEngine.setAudioFrameHandler { frame in
+            // Emit AudioConfig synchronously BEFORE the first audio frame (and on any format change).
+            let audioKey = "\(Int(round(frame.sampleRate)))-\(frame.channels)"
+            let shouldSendConfig: Bool = configLock.withLock { state in
+                guard audioKey != state.lastAudioConfigKey else { return false }
+                state.lastAudioConfigKey = audioKey
+                return true
             }
+            if shouldSendConfig {
+                let msg = AudioConfigMessage(
+                    sampleRate: frame.sampleRate,
+                    channels: frame.channels,
+                    codec: "pcm_f32le",
+                    bitsPerSample: 32
+                )
+                if let configData = try? JSONEncoder().encode(msg) {
+                    server.sendControlPacket(type: .audioConfig, payload: configData, urgent: true)
+                }
+            }
+
             let header = AudioFrameHeader(
                 ptsMicroseconds: frame.ptsMicroseconds,
                 sampleCount: UInt16(min(frame.sampleCount, Int(UInt16.max))),
@@ -289,8 +378,10 @@ public final class SyncCoordinator: ObservableObject {
         case .connected(let peer, let kind):
             peerName = peer
             transportKind = kind
-            hasSentAudioConfig = false
-            lastSentVideoConfigKey = ""
+            streamConfigLock.withLock { state in
+                state.lastAudioConfigKey = ""
+                state.lastVideoConfigKey = ""
+            }
             sendHandshakeBundle()
             encoder.requestKeyframe()
         case .listening:
@@ -349,39 +440,22 @@ public final class SyncCoordinator: ObservableObject {
         }
     }
 
-    private func sendVideoConfigIfNeeded(unit: EncodedVideoAccessUnit) {
-        let key = "\(unit.codec.stringValue)-\(camera.selectedResolution.width)x\(camera.selectedResolution.height)-\(camera.selectedFPS)-\(unit.parameterSetsBase64.joined(separator: ","))"
-        guard key != lastSentVideoConfigKey else { return }
-        lastSentVideoConfigKey = key
-        let msg = VideoConfigMessage(
-            codec: unit.codec.stringValue,
-            width: camera.selectedResolution.width,
-            height: camera.selectedResolution.height,
-            fps: Double(camera.selectedFPS),
-            bitrateKbps: targetBitrateKbps,
-            colorPrimaries: "bt709",
-            parameterSetsBase64: unit.parameterSetsBase64
-        )
-        sendJSON(msg, type: .videoConfig, urgent: true)
-    }
-
-    private func sendAudioConfigIfNeeded(sampleRate: Double, channels: Int) {
-        guard !hasSentAudioConfig else { return }
-        hasSentAudioConfig = true
-        let msg = AudioConfigMessage(sampleRate: sampleRate, channels: channels, codec: "pcm_f32le", bitsPerSample: 32)
-        sendJSON(msg, type: .audioConfig, urgent: true)
-    }
-
-    private func sendAck(commandId: String, status: CommandAckStatus, reason: String?) -> CommandAck {
+    private func sendAckAndSnapshot(commandId: String, status: CommandAckStatus, reason: String?) -> CommandAck {
         stateRevision &+= 1
-        let ack = CommandAck(commandId: commandId, status: status, reason: reason, newRevision: stateRevision)
+        let rev = stateRevision
+        let ack = CommandAck(commandId: commandId, status: status, reason: reason, newRevision: rev)
         sendJSON(ack, type: .commandAck, urgent: true)
+        sendStateSnapshot(revision: rev, ackCommandId: commandId)
         return ack
     }
 
     public func broadcastStateSnapshot(ackCommandId: String?) {
         stateRevision &+= 1
-        let base = camera.makeStateSnapshot(revision: stateRevision, ackCommandId: ackCommandId)
+        sendStateSnapshot(revision: stateRevision, ackCommandId: ackCommandId)
+    }
+
+    private func sendStateSnapshot(revision: UInt64, ackCommandId: String?) {
+        let base = camera.makeStateSnapshot(revision: revision, ackCommandId: ackCommandId)
         let synced = StateSnapshot(
             stateRevision: base.stateRevision,
             ackCommandId: base.ackCommandId,

@@ -8,6 +8,9 @@ public struct EncodedVideoAccessUnit: Sendable {
     public let ptsMicroseconds: Int64
     public let durationMicroseconds: UInt32
     public let codec: WireVideoCodec
+    public let width: Int
+    public let height: Int
+    public let fps: Double
     public let isKeyframe: Bool
     public let parameterSetsIncluded: Bool
     public let isDiscontinuity: Bool
@@ -55,6 +58,8 @@ public final class VideoToolboxEncoder: @unchecked Sendable {
     private struct FrameContext: Sendable {
         let generation: UInt64
         let codec: WireVideoCodec
+        let width: Int
+        let height: Int
         let fps: Double
         let orientationDegrees: UInt16
         let forcedKeyframe: Bool
@@ -80,6 +85,8 @@ public final class VideoToolboxEncoder: @unchecked Sendable {
     private var pendingDiscontinuity = true
     private var timestampTracker = EncoderTimestampTracker()
 
+    private static let maxPendingEncodeFrames = 3
+    private let pendingEncodeLock = OSAllocatedUnfairLock<Int>(initialState: 0)
     private let generationLock = OSAllocatedUnfairLock<UInt64>(initialState: 0)
     private let outputLock = OSAllocatedUnfairLock<(@Sendable (EncodedVideoAccessUnit) -> Void)?>(initialState: nil)
     private let statsLock = OSAllocatedUnfairLock(initialState: Stats())
@@ -138,8 +145,25 @@ public final class VideoToolboxEncoder: @unchecked Sendable {
         let height = Int32(CVPixelBufferGetHeight(frame.pixelBuffer))
         guard width > 0, height > 0 else { return }
 
+        let admitted: Bool = pendingEncodeLock.withLock { count in
+            if count >= Self.maxPendingEncodeFrames {
+                return false
+            }
+            count += 1
+            return true
+        }
+        guard admitted else {
+            statsLock.withLock { $0.droppedFrames &+= 1 }
+            return
+        }
+
         encoderQueue.async { [weak self] in
             guard let self else { return }
+            defer {
+                self.pendingEncodeLock.withLock { count in
+                    count = max(0, count - 1)
+                }
+            }
 
             let tsOutcome = self.timestampTracker.validate(pts: frame.pts)
             let validatedPTS: CMTime
@@ -180,6 +204,8 @@ public final class VideoToolboxEncoder: @unchecked Sendable {
             let ctx = FrameContext(
                 generation: self.generationLock.withLock { $0 },
                 codec: self.currentCodec,
+                width: Int(width),
+                height: Int(height),
                 fps: self.currentFPS,
                 orientationDegrees: frame.orientationDegrees,
                 forcedKeyframe: isForcedIDR,
@@ -424,6 +450,9 @@ public final class VideoToolboxEncoder: @unchecked Sendable {
             ptsMicroseconds: ptsUs,
             durationMicroseconds: durUs,
             codec: context.codec,
+            width: context.width,
+            height: context.height,
+            fps: context.fps,
             isKeyframe: isKeyframe,
             parameterSetsIncluded: !paramSetsBase64.isEmpty,
             isDiscontinuity: context.discontinuity,

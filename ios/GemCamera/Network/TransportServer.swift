@@ -290,6 +290,7 @@ public final class TransportServer: @unchecked Sendable {
     }
 
     public func sendControlPacket(type: GemPacketType, payload: Data, urgent: Bool = false) {
+        guard payload.count <= Int(GemProtocolConstants.maxPayloadLength) else { return }
         networkQueue.async { [weak self] in
             guard let self, let conn = self.activeConnection else { return }
             self.outboundSequence &+= 1
@@ -312,6 +313,7 @@ public final class TransportServer: @unchecked Sendable {
 
     /// Enqueues media frames into the bounded asynchronous send queue and pumps sequentially.
     public func sendMediaPacket(type: GemPacketType, payload: Data, isKeyframe: Bool = false) {
+        guard payload.count <= Int(GemProtocolConstants.maxPayloadLength) else { return }
         networkQueue.async { [weak self] in
             guard let self, self.activeConnection != nil else { return }
             let frame = QueuedMediaFrame(packetType: type, payload: payload, isKeyframe: isKeyframe)
@@ -385,11 +387,11 @@ public final class TransportServer: @unchecked Sendable {
             let newListener = try NWListener(using: params, on: nwPort)
             newListener.service = NWListener.Service(type: GemProtocolConstants.bonjourServiceType)
 
-            newListener.stateUpdateHandler = { [weak self] state in
-                guard let self, self.listener === newListener else { return }
+            newListener.stateUpdateHandler = { [weak self, weak newListener] state in
+                guard let self, let activeListener = newListener, self.listener === activeListener else { return }
                 switch state {
                 case .ready:
-                    let resolvedPort = self.portTracker.confirmBoundPort(newListener.port?.rawValue)
+                    let resolvedPort = self.portTracker.confirmBoundPort(activeListener.port?.rawValue)
                     self.notifyState(.listening(port: resolvedPort))
                 case .failed(let err):
                     self.portTracker.markStopped()
@@ -415,7 +417,11 @@ public final class TransportServer: @unchecked Sendable {
 
     private func stopLocked() {
         portTracker.markStopped()
-        listener?.cancel()
+        if let existingListener = listener {
+            existingListener.stateUpdateHandler = nil
+            existingListener.newConnectionHandler = nil
+            existingListener.cancel()
+        }
         listener = nil
         dropActiveConnectionLocked()
         notifyState(.stopped)
@@ -429,17 +435,17 @@ public final class TransportServer: @unchecked Sendable {
         mediaSendInFlight = false
         publishMetricsLocked()
 
-        connection.stateUpdateHandler = { [weak self] state in
-            guard let self else { return }
+        connection.stateUpdateHandler = { [weak self, weak connection] state in
+            guard let self, let activeConn = connection else { return }
             switch state {
             case .ready:
-                guard self.activeConnection === connection else { return }
-                let desc = "\(connection.endpoint)"
+                guard self.activeConnection === activeConn else { return }
+                let desc = "\(activeConn.endpoint)"
                 let kind = desc.contains("127.0.0.1") || desc.contains("::1") ? "USB" : "Wi-Fi"
                 self.notifyState(.connected(peerDescription: desc, kind: kind))
-                self.receiveLoopLocked(connection)
+                self.receiveLoopLocked(activeConn)
             case .failed, .cancelled:
-                if self.activeConnection === connection {
+                if self.activeConnection === activeConn {
                     self.dropActiveConnectionLocked()
                 }
             default:
@@ -477,7 +483,10 @@ public final class TransportServer: @unchecked Sendable {
     }
 
     private func dropActiveConnectionLocked(notifyListening: Bool = true) {
-        activeConnection?.cancel()
+        if let conn = activeConnection {
+            conn.stateUpdateHandler = nil
+            conn.cancel()
+        }
         activeConnection = nil
         mediaSendInFlight = false
         mediaQueue.reset(preserveDropCounter: true)

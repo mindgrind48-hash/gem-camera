@@ -26,7 +26,7 @@ public struct MainCameraView: View {
     @State private var activeDrawer: ControlDrawerTab? = nil
     @State private var showGrid = true
     @State private var oledDimMode = false
-    @State private var focusReticleNormalized: CGPoint? = nil
+    @State private var focusReticlePoint: CGPoint? = nil
     @State private var focusReticleIsCinematicTracking = false
 
     public init(coordinator: SyncCoordinator) {
@@ -44,15 +44,15 @@ public struct MainCameraView: View {
                     CameraPreviewView(
                         session: camera.session,
                         orientationDegrees: camera.orientationDegrees
-                    ) { devicePoint in
+                    ) { tap in
                         Task { @MainActor in
                             let isCinematic = (camera.captureMode == .cinematic)
                             let focusResult = await camera.setFocus(
                                 mode: "continuousAuto",
-                                pointOfInterest: devicePoint,
+                                pointOfInterest: tap.devicePoint,
                                 cinematicStyle: .trackingStrong
                             )
-                            camera.setExposure(mode: "continuousAuto", pointOfInterest: devicePoint)
+                            _ = camera.setExposure(mode: "continuousAuto", pointOfInterest: tap.devicePoint)
 
                             if case .rejected = focusResult {
                                 return
@@ -60,11 +60,11 @@ public struct MainCameraView: View {
 
                             withAnimation(.easeOut(duration: 0.15)) {
                                 focusReticleIsCinematicTracking = isCinematic
-                                focusReticleNormalized = devicePoint
+                                focusReticlePoint = tap.viewPoint
                             }
                             try? await Task.sleep(for: .milliseconds(1200))
                             withAnimation(.easeOut(duration: 0.25)) {
-                                focusReticleNormalized = nil
+                                focusReticlePoint = nil
                             }
                         }
                     }
@@ -75,14 +75,15 @@ public struct MainCameraView: View {
                             .allowsHitTesting(false)
                     }
 
-                    if let pt = focusReticleNormalized {
+                    if let pt = focusReticlePoint {
                         RoundedRectangle(cornerRadius: focusReticleIsCinematicTracking ? 10 : 6)
                             .stroke(
                                 focusReticleIsCinematicTracking ? GemTheme.accentCyan : GemTheme.accentAmber,
                                 lineWidth: focusReticleIsCinematicTracking ? 2.2 : 1.8
                             )
                             .frame(width: 68, height: 68)
-                            .position(x: geo.size.width * pt.y, y: geo.size.height * pt.x)
+                            .position(x: min(max(pt.x, 34), max(34, geo.size.width - 34)),
+                                      y: min(max(pt.y, 34), max(34, geo.size.height - 34)))
                             .allowsHitTesting(false)
                     }
                 }
@@ -246,7 +247,8 @@ public struct MainCameraView: View {
                     }
                 }
                 Button {
-                    camera.toggleLocalRecording(start: !camera.isRecordingLocal)
+                    let shouldStart = !camera.isRecordingLocal
+                    Task { _ = await camera.toggleLocalRecording(start: shouldStart) }
                 } label: {
                     ZStack {
                         Circle()
@@ -388,39 +390,45 @@ public struct MainCameraView: View {
 
     private var exposureDrawer: some View {
         VStack(alignment: .leading, spacing: 12) {
-            ProSliderRow(
-                title: "ISO",
-                valueLabel: String(format: "%.0f", camera.iso),
-                value: Binding(
-                    get: { Double(camera.iso) },
-                    set: { camera.setExposure(mode: "custom", iso: Float($0), durationSeconds: camera.exposureDurationSeconds) }
-                ),
-                range: Double(camera.isoRange.lowerBound)...Double(camera.isoRange.upperBound),
-                isAuto: camera.exposureMode != "custom",
-                onToggleAuto: {
-                    let next = camera.exposureMode == "custom" ? "continuousAuto" : "custom"
-                    camera.setExposure(mode: next, iso: camera.iso, durationSeconds: camera.exposureDurationSeconds)
-                }
-            )
+            if camera.supportsCustomExposure {
+                ProSliderRow(
+                    title: "ISO",
+                    valueLabel: String(format: "%.0f", camera.iso),
+                    value: Binding(
+                        get: { Double(camera.iso) },
+                        set: { _ = camera.setExposure(mode: "custom", iso: Float($0), durationSeconds: camera.exposureDurationSeconds) }
+                    ),
+                    range: Double(camera.isoRange.lowerBound)...Double(camera.isoRange.upperBound),
+                    isAuto: camera.exposureMode != "custom",
+                    onToggleAuto: {
+                        let next = camera.exposureMode == "custom" ? "continuousAuto" : "custom"
+                        _ = camera.setExposure(mode: next, iso: camera.iso, durationSeconds: camera.exposureDurationSeconds)
+                    }
+                )
 
-            ProSliderRow(
-                title: "Shutter",
-                valueLabel: shutterLabel(camera.exposureDurationSeconds),
-                value: Binding(
-                    get: { camera.exposureDurationSeconds },
-                    set: { camera.setExposure(mode: "custom", iso: camera.iso, durationSeconds: $0) }
-                ),
-                range: camera.exposureDurationRange
-            )
+                ProSliderRow(
+                    title: "Shutter",
+                    valueLabel: shutterLabel(camera.exposureDurationSeconds),
+                    value: Binding(
+                        get: { camera.exposureDurationSeconds },
+                        set: { _ = camera.setExposure(mode: "custom", iso: camera.iso, durationSeconds: $0) }
+                    ),
+                    range: camera.exposureDurationRange
+                )
+            } else {
+                Text("Custom ISO/shutter is unsupported on the active camera.")
+                    .font(.caption2)
+                    .foregroundStyle(GemTheme.textMuted)
+            }
 
             ProSliderRow(
                 title: "EV Bias (Auto)",
                 valueLabel: String(format: "%+.1f EV", camera.exposureBias),
                 value: Binding(
                     get: { Double(camera.exposureBias) },
-                    set: { camera.setExposure(mode: "continuousAuto", bias: Float($0)) }
+                    set: { _ = camera.setExposure(mode: "continuousAuto", bias: Float($0)) }
                 ),
-                range: -3.0...3.0
+                range: Double(camera.exposureBiasRange.lowerBound)...Double(camera.exposureBiasRange.upperBound)
             )
         }
     }
