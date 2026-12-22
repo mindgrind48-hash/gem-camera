@@ -69,3 +69,5 @@ schemes:
       config: Debug
       targets:
         - GemCameraTests
+      environmentVariables:
+        GEM_CAMERA_DISABLE_AUTOSTART: "1"
