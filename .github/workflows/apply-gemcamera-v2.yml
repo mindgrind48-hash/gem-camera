@@ -21,60 +21,70 @@ jobs:
           ref: build/windows-studio-companion
           fetch-depth: 1
 
-      - name: Reconstruct and verify supplied v2 source archive
+      - name: Reconstruct and verify v2 source delta and full 25-file manifest
         shell: bash
         run: |
           set -euo pipefail
-          archive="$RUNNER_TEMP/GemCamera-v2-repo-files.tar.xz"
+          archive="$RUNNER_TEMP/GemCamera-v2-changed-files.tar.xz"
           cat .gemcamera-repair/part-*.b64 | base64 --decode > "$archive"
-          echo "9025c837c5bc05e5fde74eef538df9c81acb614acc64b04905ff01e3fbca7ab6  $archive" | sha256sum --check -
+          echo "321ffa4370b48df28fcc2e605baacf804058180c9e46ef691a984d494b87581c  $archive" | sha256sum --check -
           mkdir "$RUNNER_TEMP/source"
           tar -xJf "$archive" -C "$RUNNER_TEMP/source"
           python3 - <<'PY'
           from pathlib import Path
+          import hashlib
           import os
+
           expected = {
-              ".github/workflows/ios-build.yml",
-              ".github/workflows/windows-build.yml",
-              "ios/GemCamera/Camera/AudioCaptureEngine.swift",
-              "ios/GemCamera/Camera/CameraEngine.swift",
-              "ios/GemCamera/Encoding/LocalMovieRecorder.swift",
-              "ios/GemCamera/Encoding/VideoToolboxEncoder.swift",
-              "ios/GemCamera/GemCameraApp.swift",
-              "ios/GemCamera/Network/SyncCoordinator.swift",
-              "ios/GemCamera/Network/TransportServer.swift",
-              "ios/GemCamera/Protocol/WireProtocol.swift",
-              "ios/GemCamera/Tests/SyncCoordinatorTests.swift",
-              "ios/GemCamera/UI/CameraPreviewView.swift",
-              "ios/GemCamera/UI/MainCameraView.swift",
-              "windows/GemCameraStudio/AppLogging.cs",
-              "windows/GemCameraStudio/GemCameraStudio.csproj",
-              "windows/GemCameraStudio/Media/PcCaptureRecorder.cs",
-              "windows/GemCameraStudio/Media/ToolLocator.cs",
-              "windows/GemCameraStudio/Media/VideoPreviewPlayer.cs",
-              "windows/GemCameraStudio/Network/GemCameraClient.cs",
-              "windows/GemCameraStudio/Network/MdnsDiscovery.cs",
-              "windows/GemCameraStudio/Program.cs",
-              "windows/GemCameraStudio/Protocol/GemProtocol.cs",
-              "windows/GemCameraStudio/README.md",
-              "windows/GemCameraStudio/UI/GemCameraForm.cs",
-              "windows/GemCameraStudio/app.manifest",
+              ".github/workflows/ios-build.yml": "c4dd7982494d20ed9a86200d3a39fab42a53039fc8a4a51c5c94ac822a95b22d",
+              ".github/workflows/windows-build.yml": "980a8dfc2ba32f5d614c10019b5dfc9601475b9728d0d7ee65ab3babd9654892",
+              "ios/GemCamera/Camera/AudioCaptureEngine.swift": "097bfdd2fa51611fde73edee0de6f7cf035a5bb0f2675bdc72b7243e119227d4",
+              "ios/GemCamera/Camera/CameraEngine.swift": "f3ee8dba2e76cbd326313c8929b41a36199817191f0126307108d112c8acfdf1",
+              "ios/GemCamera/Encoding/LocalMovieRecorder.swift": "882246d223166030bad521a1615840cba7d5a16ccbcba4c36b42f122f679f618",
+              "ios/GemCamera/Encoding/VideoToolboxEncoder.swift": "f3ebf717c65461353b0a34680b0aba98ef9fd2ed77b82a3c428afcecb204a1eb",
+              "ios/GemCamera/GemCameraApp.swift": "530769fb13d53c8756101f05fc44ee05b873ecd0db5fe68b97375cf057dfd1d5",
+              "ios/GemCamera/Network/SyncCoordinator.swift": "ed17aab82e7e5c84130f89851dbdf3a4c68ed4f282f192012d7c18f50c8f2898",
+              "ios/GemCamera/Network/TransportServer.swift": "25046318b202d4be21ea48aea20e2049ec880ed1b67b1c8c75fa125161179f08",
+              "ios/GemCamera/Protocol/WireProtocol.swift": "ce550620babd24a6e153670ef166f3d47738ac83c310c7b9392664e0c154e5eb",
+              "ios/GemCamera/Tests/SyncCoordinatorTests.swift": "d583ae8eaeff63af6886dc121512aa391ed91c23394726fc5dbde427b42cf757",
+              "ios/GemCamera/UI/CameraPreviewView.swift": "f6bf59b722a269e2aeac2f9d2f4c1cf188da5e8c2b5c34574578f3788c555529",
+              "ios/GemCamera/UI/MainCameraView.swift": "3081faec1d8a349504796861516663e510c608b0f4b9edd73227c925ba38c0aa",
+              "windows/GemCameraStudio/AppLogging.cs": "53be4949b70a94921f0b45ea851a9d1f888b7218d27ef5fc8f2b635539cd4fcc",
+              "windows/GemCameraStudio/GemCameraStudio.csproj": "a982f9ada1928b8b013435751a0aa0ddd338ac0b5e8a0c356523fb11159dc7fc",
+              "windows/GemCameraStudio/Media/PcCaptureRecorder.cs": "8e1b92814ccfa2bbce94ce8f2887bae6ffca99db194c57f8a785072983c9c726",
+              "windows/GemCameraStudio/Media/ToolLocator.cs": "c5c95662ca90b5e4fc11e88aed620f1539e0a0c35c83dca808a2515a1cccd1ec",
+              "windows/GemCameraStudio/Media/VideoPreviewPlayer.cs": "38df10541bcd230d4c90ec41169f713a793efb2565ba51a118cb9a19abf8cfbe",
+              "windows/GemCameraStudio/Network/GemCameraClient.cs": "6f7047f64235454f4c54e8fe2e9622fb2f66c6c1298a07f9fb9b2c7d6b6c0e02",
+              "windows/GemCameraStudio/Network/MdnsDiscovery.cs": "67bc65995a4de57ef610893cb23c63efa4e53260f5ae773168503fcfe0092d0d",
+              "windows/GemCameraStudio/Program.cs": "a2db85558883cc61b89b473ddf7e7290ed9483b605990551ba84cffbec8bfa8e",
+              "windows/GemCameraStudio/Protocol/GemProtocol.cs": "332bd41c751ad72482a76820a9c05dd930f3876618d25c307603491a3519b9d4",
+              "windows/GemCameraStudio/README.md": "bd07721b6320e37aa6608eaa69b02929e1c8ecaa514349ade5c5e7e3811d908f",
+              "windows/GemCameraStudio/UI/GemCameraForm.cs": "cd58200453fe6b5e766faee5146d981e8b431483461d27a2d4df3e3fb84ee8b8",
+              "windows/GemCameraStudio/app.manifest": "27ac4bb3b1a4048c01e80e8f1c85beadab41e9598059d3c16cbcf46b3d939527",
           }
-          root = Path(os.environ["RUNNER_TEMP"]) / "source" / "repo_files"
-          if not root.is_dir():
-              raise SystemExit("The source archive did not contain repo_files/.")
-          found = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
-          if found != expected:
-              raise SystemExit(f"Source manifest mismatch. Missing={sorted(expected-found)} Extra={sorted(found-expected)}")
-          if len(found) != 25:
-              raise SystemExit(f"Expected exactly 25 files, found {len(found)}.")
-          for path in expected:
-              if (root / path).stat().st_size == 0:
-                  raise SystemExit(f"Empty source file: {path}")
-          print("V2 archive SHA-256 and all 25 manifest paths verified.")
+          changed = {
+              "ios/GemCamera/Network/TransportServer.swift",
+              "ios/GemCamera/UI/MainCameraView.swift",
+              "windows/GemCameraStudio/Program.cs",
+              "windows/GemCameraStudio/UI/GemCameraForm.cs",
+          }
+          workspace = Path(os.environ["GITHUB_WORKSPACE"])
+          archive_root = Path(os.environ["RUNNER_TEMP"]) / "source"
+          found = {p.relative_to(archive_root).as_posix() for p in archive_root.rglob("*") if p.is_file()}
+          expected_archive = {"repo_files/" + p for p in changed}
+          if found != expected_archive:
+              raise SystemExit(f"V2 delta manifest mismatch. Missing={sorted(expected_archive-found)} Extra={sorted(found-expected_archive)}")
+          for path, digest in expected.items():
+              candidate = archive_root / "repo_files" / path if path in changed else workspace / path
+              if not candidate.is_file():
+                  raise SystemExit(f"Missing required v2 file: {path}")
+              actual = hashlib.sha256(candidate.read_bytes()).hexdigest()
+              if actual != digest:
+                  raise SystemExit(f"V2 SHA-256 mismatch for {path}: expected {digest}, got {actual}")
+          print("Verified all 25 repository files against v2 SHA-256 manifest; 4 changed files are in the supplied archive.")
           PY
 
-      - name: Apply exact files and push the source commit
+      - name: Apply exact v2 files, run diff gate, and push
         shell: bash
         run: |
           set -euo pipefail
@@ -108,7 +118,6 @@ jobs:
           )
           git add -- "${paths[@]}"
           git add -A -- .gemcamera-repair
-          # Required whitespace/syntax guard: keep this gate enabled.
           git diff --cached --check
           git diff --cached --stat
           git config user.name "github-actions[bot]"
