@@ -26,10 +26,10 @@ jobs:
           ref: build/windows-studio-companion
           fetch-depth: 1
 
-      - name: Create complete source ZIP
+      - name: Create complete source ZIP at the canonical package name
         shell: bash
         run: |
-          git archive --format=zip --output="${GITHUB_WORKSPACE}/GemCamera-Claude-Source.zip" HEAD
+          git archive --format=zip --output="${GITHUB_WORKSPACE}/GemCamera-Complete-Source.zip" HEAD
           test -s "${GITHUB_WORKSPACE}/GemCamera-Claude-Source.zip"
           unzip -t "${GITHUB_WORKSPACE}/GemCamera-Claude-Source.zip"
 
