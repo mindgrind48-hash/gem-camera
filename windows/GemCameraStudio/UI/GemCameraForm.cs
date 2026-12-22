@@ -405,14 +405,10 @@ internal sealed class GemCameraForm : Form
             Dock = DockStyle.Fill,
             ForeColor = Color.Silver,
             Text =
-                "1. Connect iPhone and Windows PC to the same Wi-Fi network.
-" +
-                "2. Open Gem Camera on the iPhone and keep it in the foreground.
-" +
-                "3. Select your iPhone from Discovered (Bonjour _gemcamera._tcp) or type its local IP.
-" +
-                "4. Live video preview uses FFplay (video-only). PC recordings capture video + PCM audio and mux to MP4 when FFmpeg is available.
-" +
+                "1. Connect iPhone and Windows PC to the same Wi-Fi network.\r\n" +
+                "2. Open Gem Camera on the iPhone and keep it in the foreground.\r\n" +
+                "3. Select your iPhone from Discovered (Bonjour _gemcamera._tcp) or type its local IP.\r\n" +
+                "4. Live video preview uses FFplay (video-only). PC recordings capture video + PCM audio and mux to MP4 when FFmpeg is available.\r\n" +
                 "5. All controls enforce hardware capabilities reported by your iPhone and wait for confirmed ACK/state updates.",
             AutoSize = false
         }, 0, 1);

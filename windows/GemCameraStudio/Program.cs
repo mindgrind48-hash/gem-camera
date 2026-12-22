@@ -44,12 +44,7 @@ internal static class Program
             if (Thread.CurrentThread.GetApartmentState() == ApartmentState.STA)
             {
                 MessageBox.Show(
-                    $"Gem Camera Studio encountered an error.
-
-{exception.Message}
-
-Details written to:
-{AppLogging.StartupLogPath}",
+                    $"Gem Camera Studio encountered an error.\n\n{exception.Message}\n\nDetails written to:\n{AppLogging.StartupLogPath}",
                     "Gem Camera Studio — Error",
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Error);
