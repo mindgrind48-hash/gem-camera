@@ -53,9 +53,23 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
-      - name: Generate Xcode project
+      - name: Generate Xcode project and preserve app privacy plist
         working-directory: ios/GemCamera
-        run: xcodegen generate
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodegen generate
+          # XcodeGen must reference the checked-in plist, not replace it with a
+          # generated default plist containing only the automatic CFBundle keys.
+          plutil -lint Info.plist
+          for key in NSCameraUsageDescription NSMicrophoneUsageDescription NSLocalNetworkUsageDescription; do
+            value="$(/usr/libexec/PlistBuddy -c "Print :$key" Info.plist 2>/dev/null || true)"
+            if [[ -z "$value" ]]; then
+              echo "::error::Source Info.plist is missing $key after XcodeGen generation."
+              exit 1
+            fi
+            echo "Source $key: $value"
+          done
 
       - name: Build for iOS 26.5 Simulator
         working-directory: ios/GemCamera
