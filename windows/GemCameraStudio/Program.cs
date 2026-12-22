@@ -11,8 +11,47 @@ internal static class Program
     [STAThread]
     private static void Main()
     {
-        ApplicationConfiguration.Initialize();
-        Application.Run(new GemCameraForm());
+        try
+        {
+            ApplicationConfiguration.Initialize();
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += (_, args) => ShowStartupError(args.Exception);
+            AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+            {
+                if (args.ExceptionObject is Exception exception)
+                    ShowStartupError(exception);
+            };
+            Application.Run(new GemCameraForm());
+        }
+        catch (Exception ex)
+        {
+            ShowStartupError(ex);
+        }
+    }
+
+    private static void ShowStartupError(Exception exception)
+    {
+        string folder = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "GemCameraStudio");
+        string logPath = Path.Combine(folder, "startup.log");
+        string details = $"[{DateTime.Now:O}] {exception}{Environment.NewLine}{Environment.NewLine}";
+        try
+        {
+            Directory.CreateDirectory(folder);
+            File.AppendAllText(logPath, details);
+        }
+        catch { }
+
+        try
+        {
+            MessageBox.Show(
+                $"Gem Camera Studio could not start.\n\n{exception.Message}\n\nDetails: {logPath}",
+                "Gem Camera Studio — Startup Error",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error);
+        }
+        catch { }
     }
 }
 
@@ -108,10 +147,27 @@ internal sealed class GemCameraForm : Form
         _connection.Margin = new Padding(12, 8, 0, 0);
         Controls.Add(top);
 
+        // SplitContainer validates its splitter and minimum panel sizes against its
+        // current (tiny default) size. Setting 570/400/300 in the object initializer
+        // throws before the form is shown, which makes the EXE appear not to open.
+        // Apply these values only after WinForms has laid out the form at its real size.
         var split = new SplitContainer
         {
-            Dock = DockStyle.Fill, SplitterDistance = 570, BackColor = BackColor,
-            FixedPanel = FixedPanel.Panel2, Panel1MinSize = 400, Panel2MinSize = 300
+            Dock = DockStyle.Fill,
+            BackColor = BackColor,
+            FixedPanel = FixedPanel.Panel2
+        };
+        Shown += (_, _) =>
+        {
+            int usableWidth = split.ClientSize.Width - split.SplitterWidth;
+            int panel1Minimum = 400;
+            int panel2Minimum = 300;
+            if (usableWidth >= panel1Minimum + panel2Minimum)
+            {
+                split.Panel1MinSize = panel1Minimum;
+                split.Panel2MinSize = panel2Minimum;
+                split.SplitterDistance = Math.Clamp(570, panel1Minimum, usableWidth - panel2Minimum);
+            }
         };
         Controls.Add(split);
         split.BringToFront();
