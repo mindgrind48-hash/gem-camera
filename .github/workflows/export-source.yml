@@ -1,4 +1,4 @@
-name: Export Complete Gem Camera Source for Claude
+name: Export Complete Gem Camera Source for AI Review
 
 on:
   push:
@@ -6,6 +6,10 @@ on:
       - build/windows-studio-companion
     paths:
       - CLAUDE_FIX_ONLY_PROMPT.txt
+      - GEMINI_COMPLETE_SOURCE_AUDIT_PROMPT.txt
+      - ios/**
+      - windows/**
+      - MANIFEST.json
       - .github/workflows/export-source.yml
   workflow_dispatch:
 
@@ -32,7 +36,7 @@ jobs:
       - name: Upload source package
         uses: actions/upload-artifact@v4
         with:
-          name: GemCamera-Claude-Source
+          name: GemCamera-Complete-Source
           path: GemCamera-Claude-Source.zip
           if-no-files-found: error
           retention-days: 30
