@@ -2,7 +2,7 @@ name: iOS Foundation CI
 
 on:
   push:
-    branches: [main, "ios-foundation-review", "fix/**"]
+    branches: [main, "ios-foundation-review", "fix/**", "build/**"]
     paths:
       - "ios/**"
       - ".github/workflows/ios-build.yml"
@@ -90,7 +90,7 @@ jobs:
             exit 1
           fi
           plutil -lint "$APP_INFO"
-          for key in NSCameraUsageDescription NSMicrophoneUsageDescription; do
+          for key in NSCameraUsageDescription NSMicrophoneUsageDescription NSLocalNetworkUsageDescription; do
             value="$(/usr/libexec/PlistBuddy -c "Print :$key" "$APP_INFO" 2>/dev/null || true)"
             if [[ -z "$value" ]]; then
               echo "::error::Built simulator app Info.plist is missing $key."
